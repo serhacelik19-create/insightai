@@ -15,6 +15,7 @@ def _profile_payload(user: dict) -> dict:
         "email": user["email"],
         "currency": user.get("currency") or "USD",
         "cash_balance": float(user.get("cash_balance") or 0.0),
+        "language": user.get("language") or "en",
     }
 
 
@@ -35,6 +36,7 @@ def update_profile_endpoint(profile: BusinessProfileUpdate, current_user: dict =
             conn,
             currency=profile.currency,
             cash_balance=profile.cash_balance,
+            language=profile.language,
         )
         invalidate_analysis_cache(current_user["id"], conn)
         conn.commit()

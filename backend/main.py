@@ -10,10 +10,7 @@ from backend.routers.auth import router as auth_router
 from backend.routers.profiles import router as profiles_router
 from backend.routers.financials import router as financials_router
 from backend.routers.analytics import router as analytics_router
-from backend.routers.personnel import router as personnel_router
-from backend.routers.menu import router as menu_router
 from backend.routers.scenarios import router as scenarios_router
-from backend.routers.actions import router as actions_router
 
 # Initialize Database on startup if not already existing
 init_db()
@@ -59,10 +56,7 @@ app.include_router(auth_router)
 app.include_router(profiles_router)
 app.include_router(financials_router)
 app.include_router(analytics_router)
-app.include_router(personnel_router)
-app.include_router(menu_router)
 app.include_router(scenarios_router)
-app.include_router(actions_router)
 
 if __name__ == "__main__":
     import uvicorn

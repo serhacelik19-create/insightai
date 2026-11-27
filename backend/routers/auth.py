@@ -15,6 +15,7 @@ def _user_payload(user: dict) -> dict:
         "business_type": user["business_type"],
         "currency": user.get("currency") or "USD",
         "cash_balance": float(user.get("cash_balance") or 0.0),
+        "language": user.get("language") or "en",
     }
 
 
@@ -35,6 +36,7 @@ def register(user_in: UserRegister):
             conn,
             currency=user_in.currency or "USD",
             cash_balance=float(user_in.cash_balance or 0.0),
+            language=user_in.language or "en",
         )
         conn.commit()
     except HTTPException:

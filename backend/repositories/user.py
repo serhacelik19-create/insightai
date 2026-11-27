@@ -19,14 +19,15 @@ def create_user(
     conn,
     currency: str = "USD",
     cash_balance: float = 0.0,
+    language: str = "en",
 ) -> int:
     cursor = conn.cursor()
     cursor.execute(
         """
-        INSERT INTO users (email, password_hash, business_name, business_type, currency, cash_balance)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO users (email, password_hash, business_name, business_type, currency, cash_balance, language)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (email, password_hash, business_name, business_type, currency, cash_balance)
+        (email, password_hash, business_name, business_type, currency, cash_balance, language)
     )
     return cursor.lastrowid
 
@@ -38,6 +39,7 @@ def update_profile(
     conn,
     currency: Optional[str] = None,
     cash_balance: Optional[float] = None,
+    language: Optional[str] = None,
 ):
     fields = ["business_name = ?", "business_type = ?"]
     params = [business_name, business_type]
@@ -47,6 +49,9 @@ def update_profile(
     if cash_balance is not None:
         fields.append("cash_balance = ?")
         params.append(float(cash_balance))
+    if language is not None:
+        fields.append("language = ?")
+        params.append(language)
     params.append(user_id)
     conn.execute(f"UPDATE users SET {', '.join(fields)} WHERE id = ?", tuple(params))
 

@@ -13,6 +13,10 @@ router = APIRouter(prefix="/api/scenario", tags=["Scenario Analysis"])
 
 @router.post("")
 def run_scenario_analysis(scenario: ScenarioRequest, current_user: dict = Depends(get_current_user)):
+    resolved_lang = (scenario.lang or current_user.get("language") or "en").strip().lower()
+    if resolved_lang not in {"en", "tr"}:
+        resolved_lang = "en"
+
     conn = get_db_connection()
     try:
         records = get_financial_records(current_user["id"], conn)
@@ -24,6 +28,7 @@ def run_scenario_analysis(scenario: ScenarioRequest, current_user: dict = Depend
             records,
             products,
             current_user["business_type"],
+            lang=resolved_lang,
         )
 
         try:

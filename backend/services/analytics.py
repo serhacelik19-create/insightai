@@ -3,7 +3,6 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional
 from backend.config import settings
-from backend.database import get_db_connection
 from backend.services.ai import call_openrouter, call_gemini
 from backend.repositories.analytics import get_cached_analysis, save_analysis_to_cache
 from backend.utils.dates import sort_records_chronologically, add_months, normalize_period_date
@@ -41,66 +40,9 @@ BENCHMARK_DATA = {
 }
 
 
-def detect_anomalies(records: list, products: list, user_id: int, conn=None) -> list:
+def detect_anomalies(records: list, products: list, user_id: int, conn=None, lang: str = "en") -> list:
     insights = []
-
-    close_conn = False
-    if conn is None:
-        conn = get_db_connection()
-        close_conn = True
-
-    try:
-        personnel_rows = [
-            dict(p)
-            for p in conn.execute(
-                "SELECT name, surname, role, overtime_hours, overtime_expense FROM personnel WHERE user_id = ? AND overtime_hours > 0",
-                (user_id,),
-            ).fetchall()
-        ]
-        for p in personnel_rows:
-            insights.append({
-                "type": "warning",
-                "title": "Personnel Overtime Warning",
-                "description": f"Personnel {p['name']} {p['surname']} ({p['role']}) has worked {p['overtime_hours']} hours overtime. Overtime cost: {p['overtime_expense']:.2f}.",
-                "impact": f"-{p['overtime_expense']:,.2f} overtime cost",
-                "difficulty": "Easy",
-                "timeframe": "This month",
-                "confidence": 95,
-                "basis": "personnel_overtime",
-            })
-    except Exception as e:
-        logger.warning("Personnel anomaly check error: %s", e)
-
-    try:
-        menu_rows = [
-            dict(m)
-            for m in conn.execute(
-                "SELECT item_name, sale_price, portion_cost FROM restaurant_menu WHERE user_id = ?",
-                (user_id,),
-            ).fetchall()
-        ]
-        for m in menu_rows:
-            sale = m["sale_price"]
-            cost = m["portion_cost"]
-            if sale > 0:
-                ratio = (cost / sale) * 100
-                if ratio > 35:
-                    insights.append({
-                        "type": "warning",
-                        "title": "Critical Portion Cost",
-                        "description": f"The cost ratio of '{m['item_name']}' is {ratio:.1f}%, exceeding the ideal limit of 30%.",
-                        "impact": f"{ratio:.1f}% food cost ratio",
-                        "difficulty": "Medium",
-                        "timeframe": "This week",
-                        "confidence": 90,
-                        "basis": "menu_food_cost",
-                    })
-    except Exception as e:
-        logger.warning("Menu anomaly check error: %s", e)
-
-    if close_conn:
-        conn.close()
-
+    is_tr = lang == "tr"
     sorted_records = sort_records_chronologically(records)
 
     if len(sorted_records) >= 2:
@@ -112,10 +54,14 @@ def detect_anomalies(records: list, products: list, user_id: int, conn=None) -> 
             if exp_change > 15:
                 diff = recent["expenses"] - previous["expenses"]
                 insights.append({
-                    "title": "Abnormal Increase in Expenses",
-                    "description": f"Expenses rose by {exp_change:.1f}% in {recent.get('date')} compared to {previous.get('date')}.",
+                    "title": "Giderlerde Anormal Artış" if is_tr else "Abnormal Increase in Expenses",
+                    "description": (
+                        f"{recent.get('date')} döneminde giderler {previous.get('date')} dönemine göre %{exp_change:.1f} arttı."
+                        if is_tr else
+                        f"Expenses rose by {exp_change:.1f}% in {recent.get('date')} compared to {previous.get('date')}."
+                    ),
                     "type": "warning",
-                    "impact": f"-{diff:,.2f} impact",
+                    "impact": f"-{diff:,.2f} " + ("etki" if is_tr else "impact"),
                     "difficulty": "Medium",
                     "timeframe": "This month",
                     "confidence": 90,
@@ -129,10 +75,14 @@ def detect_anomalies(records: list, products: list, user_id: int, conn=None) -> 
                 diff_margin = prev_margin - recent_margin
                 impact_val = (recent["revenue"] * diff_margin) / 100
                 insights.append({
-                    "title": "Decrease in Profit Margin",
-                    "description": f"Profit margin fell by {diff_margin:.1f} percentage points compared to the previous period.",
+                    "title": "Kâr Marjında Düşüş" if is_tr else "Decrease in Profit Margin",
+                    "description": (
+                        f"Kâr marjı önceki döneme göre {diff_margin:.1f} puan geriledi."
+                        if is_tr else
+                        f"Profit margin fell by {diff_margin:.1f} percentage points compared to the previous period."
+                    ),
                     "type": "warning",
-                    "impact": f"-{impact_val:,.2f} profit loss",
+                    "impact": f"-{impact_val:,.2f} " + ("kâr kaybı" if is_tr else "profit loss"),
                     "difficulty": "Hard",
                     "timeframe": "This month",
                     "confidence": 85,
@@ -142,10 +92,14 @@ def detect_anomalies(records: list, products: list, user_id: int, conn=None) -> 
                 diff_margin = recent_margin - prev_margin
                 impact_val = (recent["revenue"] * diff_margin) / 100
                 insights.append({
-                    "title": "Improvement in Profit Margin",
-                    "description": f"Profit margin improved by {diff_margin:.1f} percentage points compared to the previous period.",
+                    "title": "Kâr Marjında İyileşme" if is_tr else "Improvement in Profit Margin",
+                    "description": (
+                        f"Kâr marjı önceki döneme göre {diff_margin:.1f} puan yükseldi."
+                        if is_tr else
+                        f"Profit margin improved by {diff_margin:.1f} percentage points compared to the previous period."
+                    ),
                     "type": "success",
-                    "impact": f"+{impact_val:,.2f} additional profit",
+                    "impact": f"+{impact_val:,.2f} " + ("ek kâr" if is_tr else "additional profit"),
                     "difficulty": "Easy",
                     "timeframe": "This week",
                     "confidence": 85,
@@ -156,10 +110,14 @@ def detect_anomalies(records: list, products: list, user_id: int, conn=None) -> 
         if sorted_records[-1].get("expenses", 0) > sorted_records[-2].get("expenses", 0) > sorted_records[-3].get("expenses", 0):
             diff_total = sorted_records[-1]["expenses"] - sorted_records[-3]["expenses"]
             insights.append({
-                "title": "Continuously Increasing Expense Trend",
-                "description": "Expenses have risen for 3 consecutive periods. Reviewing fixed and variable commitments is recommended.",
+                "title": "Sürekli Artan Gider Trendi" if is_tr else "Continuously Increasing Expense Trend",
+                "description": (
+                    "Giderler son 3 dönemdir kesintisiz artıyor. Sabit ve değişken maliyetlerin gözden geçirilmesi önerilir."
+                    if is_tr else
+                    "Expenses have risen for 3 consecutive periods. Reviewing fixed and variable commitments is recommended."
+                ),
                 "type": "warning",
-                "impact": f"-{diff_total:,.2f} total increase",
+                "impact": f"-{diff_total:,.2f} " + ("toplam artış" if is_tr else "total increase"),
                 "difficulty": "Medium",
                 "timeframe": "This month",
                 "confidence": 92,
@@ -170,40 +128,48 @@ def detect_anomalies(records: list, products: list, user_id: int, conn=None) -> 
         recent = sorted_records[-1]
         previous = sorted_records[-2]
         categories = [
-            ("marketing_expense", "Marketing"),
-            ("rent_expense", "Rent"),
-            ("personnel_expense", "Personnel"),
-            ("material_expense", "Material/Product"),
-            ("other_expense", "Other"),
+            ("marketing_expense", "Marketing", "Pazarlama"),
+            ("rent_expense", "Rent", "Kira"),
+            ("personnel_expense", "Personnel", "Personel"),
+            ("material_expense", "Material/Product", "Malzeme/Ürün"),
+            ("other_expense", "Other", "Diğer"),
         ]
-        for cat_key, cat_name in categories:
+        for cat_key, cat_en, cat_tr in categories:
             rec_val = recent.get(cat_key, 0) or 0
             prev_val = previous.get(cat_key, 0) or 0
             if prev_val > 0:
                 change_pct = ((rec_val - prev_val) / prev_val) * 100
                 if change_pct > 25:
                     diff = rec_val - prev_val
+                    cat_label = cat_tr if is_tr else cat_en
                     insights.append({
-                        "title": f"High {cat_name} Expense Increase",
-                        "description": f"{cat_name} expenses increased by {change_pct:.1f}% compared to the previous period.",
+                        "title": f"Yüksek {cat_label} Gideri Artışı" if is_tr else f"High {cat_label} Expense Increase",
+                        "description": (
+                            f"{cat_label} giderleri önceki döneme göre %{change_pct:.1f} arttı."
+                            if is_tr else
+                            f"{cat_label} expenses increased by {change_pct:.1f}% compared to the previous period."
+                        ),
                         "type": "warning",
-                        "impact": f"-{diff:,.2f} impact",
+                        "impact": f"-{diff:,.2f} " + ("etki" if is_tr else "impact"),
                         "difficulty": "Easy",
                         "timeframe": "This week",
                         "confidence": 88,
-                        "basis": f"Comparison of the last 2 periods of {cat_name}",
+                        "basis": f"Comparison of the last 2 periods of {cat_en}",
                     })
 
-    # Product Performance Anomaly (honest: NO 40% cost fabrication)
     if products:
         total_units = sum((p.get("units") or 0) for p in products)
         uncosted = [p["name"] for p in products if p.get("cost_per_unit") is None]
         if uncosted:
             insights.append({
-                "title": "Uncosted Products Detected",
-                "description": f"{len(uncosted)} product(s) ({', '.join(uncosted[:3])}) have no unit cost recorded, so exact product margins cannot be calculated.",
+                "title": "Maliyeti Eksik Ürünler" if is_tr else "Uncosted Products Detected",
+                "description": (
+                    f"{len(uncosted)} ürünün ({', '.join(uncosted[:3])}) birim maliyeti girilmemiş; bu nedenle net ürün marjı hesaplanamıyor."
+                    if is_tr else
+                    f"{len(uncosted)} product(s) ({', '.join(uncosted[:3])}) have no unit cost recorded, so exact product margins cannot be calculated."
+                ),
                 "type": "info",
-                "impact": "Incomplete margin visibility",
+                "impact": "Eksik marj görünürlüğü" if is_tr else "Incomplete margin visibility",
                 "difficulty": "Easy",
                 "timeframe": "Today",
                 "confidence": 100,
@@ -223,10 +189,14 @@ def detect_anomalies(records: list, products: list, user_id: int, conn=None) -> 
 
             if total_units > 0 and (units / total_units) >= 0.30 and prod_margin < 10:
                 insights.append({
-                    "title": "High Volume Low Margin Product",
-                    "description": f"'{prod['name']}' accounts for {(units / total_units) * 100:.1f}% of unit volume but yields only {prod_margin:.1f}% margin.",
+                    "title": "Yüksek Hacimli Düşük Marjlı Ürün" if is_tr else "High Volume Low Margin Product",
+                    "description": (
+                        f"'{prod['name']}' satış adedinin %{(units / total_units) * 100:.1f} kadarını oluşturuyor ancak yalnızca %{prod_margin:.1f} marj bırakıyor."
+                        if is_tr else
+                        f"'{prod['name']}' accounts for {(units / total_units) * 100:.1f}% of unit volume but yields only {prod_margin:.1f}% margin."
+                    ),
                     "type": "warning",
-                    "impact": "Loss of profitability potential",
+                    "impact": "Kârlılık potansiyeli kaybı" if is_tr else "Loss of profitability potential",
                     "difficulty": "Medium",
                     "timeframe": "This month",
                     "confidence": 85,
@@ -241,10 +211,14 @@ def detect_anomalies(records: list, products: list, user_id: int, conn=None) -> 
             if bottom_prod["revenue"] > 0 and top_prod["revenue"] > bottom_prod["revenue"] * 3:
                 diff = top_prod["revenue"] - bottom_prod["revenue"]
                 insights.append({
-                    "title": "Product Revenue Distribution Imbalance",
-                    "description": f"'{top_prod['name']}' drives high revenue while '{bottom_prod['name']}' lags significantly.",
+                    "title": "Ürün Gelir Dağılımı Dengesizliği" if is_tr else "Product Revenue Distribution Imbalance",
+                    "description": (
+                        f"'{top_prod['name']}' geliri sürüklerken '{bottom_prod['name']}' belirgin biçimde geride kalıyor."
+                        if is_tr else
+                        f"'{top_prod['name']}' drives high revenue while '{bottom_prod['name']}' lags significantly."
+                    ),
                     "type": "info",
-                    "impact": f"+{diff * 0.1:,.2f} potential (Estimated)",
+                    "impact": f"+{diff * 0.1:,.2f} " + ("potansiyel (Tahmini)" if is_tr else "potential (Estimated)"),
                     "difficulty": "Medium",
                     "timeframe": "This month",
                     "confidence": 80,
@@ -258,13 +232,14 @@ def build_deterministic_analysis(
     current_user: dict,
     records: list,
     products: list,
-    personnel: list,
-    menu: list,
     anomalies: list,
+    lang: str = "en",
 ) -> dict:
     """Create a deterministic, grounded executive summary and recommendation cards without requiring an LLM."""
     sorted_records = sort_records_chronologically(records)
     currency = current_user.get("currency") or "USD"
+    is_tr = lang == "tr"
+    bname = current_user.get("business_name") or ("işletmeniz" if is_tr else "your business")
 
     if sorted_records:
         total_rev = sum(r["revenue"] for r in sorted_records)
@@ -272,36 +247,49 @@ def build_deterministic_analysis(
         total_profit = total_rev - total_exp
         margin = (total_profit / total_rev * 100) if total_rev > 0 else 0.0
         latest = sorted_records[-1]
-        summary = (
-            f"Across {len(sorted_records)} recorded period(s), {current_user.get('business_name', 'your business')} "
-            f"generated {total_rev:,.2f} {currency} in revenue and {total_profit:,.2f} {currency} in net profit "
-            f"({margin:.1f}% margin). The latest period ({latest['date']}) closed with "
-            f"{latest['profit']:,.2f} {currency} net profit on {latest['revenue']:,.2f} {currency} revenue."
-        )
-    elif products:
-        total_prod_rev = sum(p["revenue"] for p in products)
-        summary = (
-            f"You have {len(products)} tracked product(s) generating {total_prod_rev:,.2f} {currency} in recorded revenue. "
-            "Add monthly financial records to unlock full cash flow, runway, and break-even analysis."
-        )
+        if is_tr:
+            summary = (
+                f"{len(sorted_records)} kayıtlı dönemde {bname} toplam {total_rev:,.2f} {currency} gelir ve "
+                f"{total_profit:,.2f} {currency} net kâr elde etti (%{margin:.1f} marj). "
+                f"Son dönem ({latest['date']}) {latest['revenue']:,.2f} {currency} gelir üzerinden {latest['profit']:,.2f} {currency} net kâr ile kapandı."
+            )
+        else:
+            summary = (
+                f"Across {len(sorted_records)} recorded period(s), {bname} "
+                f"generated {total_rev:,.2f} {currency} in revenue and {total_profit:,.2f} {currency} in net profit "
+                f"({margin:.1f}% margin). The latest period ({latest['date']}) closed with "
+                f"{latest['profit']:,.2f} {currency} net profit on {latest['revenue']:,.2f} {currency} revenue."
+            )
     else:
-        summary = (
-            f"Found {len(personnel)} personnel record(s) and {len(menu)} menu item(s). "
-            "Add monthly revenue and expense records to generate trend and margin diagnostics."
-        )
+        total_prod_rev = sum(p["revenue"] for p in products)
+        if is_tr:
+            summary = (
+                f"{len(products)} ürün kaydında toplam {total_prod_rev:,.2f} {currency} gelir görünüyor. "
+                "Nakit akışı, nakit ömrü ve başabaş analizi için aylık finansal kayıtlar ekleyin."
+            )
+        else:
+            summary = (
+                f"You have {len(products)} tracked product(s) generating {total_prod_rev:,.2f} {currency} in recorded revenue. "
+                "Add monthly financial records to unlock full cash flow, runway, and break-even analysis."
+            )
 
     cards = anomalies[:4]
     if not cards and sorted_records:
         latest = sorted_records[-1]
         latest_margin = (latest["profit"] / latest["revenue"] * 100) if latest["revenue"] > 0 else 0.0
         cards.append({
-            "title": "Healthy Margin Baseline" if latest_margin >= 10 else "Tight Operating Margin",
+            "title": (
+                ("Sağlıklı Marj Bazı" if latest_margin >= 10 else "Sıkışık Faaliyet Marjı")
+                if is_tr else
+                ("Healthy Margin Baseline" if latest_margin >= 10 else "Tight Operating Margin")
+            ),
             "description": (
-                f"Latest period ({latest['date']}) achieved a {latest_margin:.1f}% net margin. "
-                "Continue tracking monthly expense categories to spot shifts early."
+                f"Son dönem ({latest['date']}) %{latest_margin:.1f} net marj elde etti. Değişimleri erken görmek için aylık gider kategorilerini takip etmeye devam edin."
+                if is_tr else
+                f"Latest period ({latest['date']}) achieved a {latest_margin:.1f}% net margin. Continue tracking monthly expense categories to spot shifts early."
             ),
             "type": "success" if latest_margin >= 10 else "warning",
-            "impact": f"{latest['profit']:+,.2f} {currency} net profit",
+            "impact": f"{latest['profit']:+,.2f} {currency} " + ("net kâr" if is_tr else "net profit"),
             "difficulty": "Easy",
             "timeframe": "This month",
             "confidence": 90,
@@ -327,7 +315,10 @@ def _parse_cache_timestamp(created_at: Any) -> Optional[datetime]:
     return None
 
 
-def generate_analysis_service(current_user: dict, force: bool, conn) -> dict:
+def generate_analysis_service(current_user: dict, force: bool, conn, lang: str = "en") -> dict:
+    resolved_lang = "tr" if lang == "tr" else "en"
+    response_language = "Turkish" if resolved_lang == "tr" else "English"
+
     records = sort_records_chronologically([
         dict(r)
         for r in conn.execute(
@@ -344,28 +335,12 @@ def generate_analysis_service(current_user: dict, force: bool, conn) -> dict:
         ).fetchall()
     ]
 
-    personnel = [
-        dict(p)
-        for p in conn.execute(
-            "SELECT name, surname, role, monthly_salary, overtime_hours, overtime_rate, overtime_expense FROM personnel WHERE user_id = ?",
-            (current_user["id"],),
-        ).fetchall()
-    ]
-
-    menu = [
-        dict(m)
-        for m in conn.execute(
-            "SELECT item_name, category, sale_price, portion_cost FROM restaurant_menu WHERE user_id = ?",
-            (current_user["id"],),
-        ).fetchall()
-    ]
-
-    if not records and not products and not personnel and not menu:
-        return {"error": "No financial, product, personnel, or menu data found to analyze."}
+    if not records and not products:
+        return {"error": "No financial or product data found to analyze."}
 
     if not force:
         cache = get_cached_analysis(current_user["id"], conn)
-        if cache:
+        if cache and (cache.get("language") or "en") == resolved_lang:
             created_at_dt = _parse_cache_timestamp(cache.get("created_at"))
             if created_at_dt and (datetime.now(timezone.utc).replace(tzinfo=None) - created_at_dt < timedelta(days=7)):
                 return {
@@ -374,15 +349,15 @@ def generate_analysis_service(current_user: dict, force: bool, conn) -> dict:
                     "ai_powered": True,
                 }
 
-    anomalies = detect_anomalies(records, products, current_user["id"], conn)
+    anomalies = detect_anomalies(records, products, current_user["id"], conn, lang=resolved_lang)
 
     if not settings.has_ai_key:
-        return build_deterministic_analysis(current_user, records, products, personnel, menu, anomalies)
+        return build_deterministic_analysis(current_user, records, products, anomalies, lang=resolved_lang)
 
     try:
         prompt = f"""
         You are a professional business analytics and financial consultant.
-        Below is the data of a business. Analyze this data and generate insights and recommendations for the business owner in English.
+        Below is the data of a business. Analyze this data and generate insights and recommendations for the business owner strictly in {response_language}.
 
         Business Type: {current_user["business_type"]}
         Business Name: {current_user["business_name"]}
@@ -394,18 +369,12 @@ def generate_analysis_service(current_user: dict, force: bool, conn) -> dict:
         Product/Service Breakdown:
         {json.dumps(products, ensure_ascii=False, indent=2)}
 
-        Team Personnel Information:
-        {json.dumps(personnel, ensure_ascii=False, indent=2)}
-
-        Restaurant Menu Items:
-        {json.dumps(menu, ensure_ascii=False, indent=2)}
-
         Detected Mathematical Anomalies:
         {json.dumps(anomalies, ensure_ascii=False, indent=2)}
 
         Expectations from you:
-        1. Write a brief and clear evaluation of the overall financial situation (Maximum 3 sentences).
-        2. Create 3 critical and actionable recommendation cards for the business owner suitable for {current_user["business_type"]}.
+        1. Write a brief and clear evaluation of the overall financial situation (Maximum 3 sentences) in {response_language}.
+        2. Create 3 critical and actionable recommendation cards for the business owner suitable for {current_user["business_type"]} in {response_language}.
         Strictly return valid JSON:
         {{
             "summary": "...",
@@ -441,7 +410,13 @@ def generate_analysis_service(current_user: dict, force: bool, conn) -> dict:
         analysis_result["ai_powered"] = True
 
         try:
-            save_analysis_to_cache(current_user["id"], analysis_result["summary"], analysis_result["insights"], conn)
+            save_analysis_to_cache(
+                current_user["id"],
+                analysis_result["summary"],
+                analysis_result["insights"],
+                conn,
+                language=resolved_lang,
+            )
             conn.commit()
         except Exception as cache_ex:
             logger.warning("Failed to save analysis to cache: %s", cache_ex)
@@ -450,7 +425,7 @@ def generate_analysis_service(current_user: dict, force: bool, conn) -> dict:
 
     except Exception as e:
         logger.warning("AI analysis failed, falling back to deterministic analysis: %s", e)
-        return build_deterministic_analysis(current_user, records, products, personnel, menu, anomalies)
+        return build_deterministic_analysis(current_user, records, products, anomalies, lang=resolved_lang)
 
 
 def get_health_score_service(records: list, products: list) -> dict:
@@ -530,7 +505,6 @@ def _linear_forecast(values: List[float], steps: int = 3) -> List[float]:
     denom = sum((i - x_mean) ** 2 for i in range(n))
     slope = (sum((i - x_mean) * (values[i] - y_mean) for i in range(n)) / denom) if denom > 0 else 0.0
 
-    # Dampen slope so short noisy series don't explode unrealistically
     damped_slope = slope * 0.65
     forecasts = []
     for s in range(1, steps + 1):
@@ -539,14 +513,29 @@ def _linear_forecast(values: List[float], steps: int = 3) -> List[float]:
     return forecasts
 
 
+def _make_takeaway(key: str, severity: str, title_en: str, title_tr: str, detail_en: str, detail_tr: str, lang: str) -> dict:
+    is_tr = lang == "tr"
+    return {
+        "key": key,
+        "severity": severity,
+        "title": title_tr if is_tr else title_en,
+        "detail": detail_tr if is_tr else detail_en,
+        "title_en": title_en,
+        "title_tr": title_tr,
+        "detail_en": detail_en,
+        "detail_tr": detail_tr,
+    }
+
+
 def get_financial_summary_service(
     current_user: dict,
     records: list,
     products: list,
-    personnel: list,
-    menu: list,
     conn,
+    lang: str = "en",
 ) -> dict:
+    resolved_lang = "tr" if lang == "tr" else "en"
+    is_tr = resolved_lang == "tr"
     sorted_records = sort_records_chronologically(records)
     currency = current_user.get("currency") or "USD"
     cash_balance = float(current_user.get("cash_balance") or 0.0)
@@ -596,7 +585,11 @@ def get_financial_summary_service(
             "avg_monthly_net_burn": 0.0,
             "runway_months": None,
             "status": "no_data",
-            "message": "Add monthly financial records to calculate cash runway.",
+            "message": (
+                "Nakit ömrünü hesaplamak için aylık finansal kayıtlar ekleyin."
+                if is_tr else
+                "Add monthly financial records to calculate cash runway."
+            ),
         }
     elif recent_avg_profit >= 0:
         cash_runway = {
@@ -604,7 +597,11 @@ def get_financial_summary_service(
             "avg_monthly_net_burn": 0.0,
             "runway_months": None,
             "status": "profitable",
-            "message": f"Cash-flow positive (+{recent_avg_profit:,.2f} {currency}/month avg over recent periods).",
+            "message": (
+                f"Pozitif nakit akışı (son dönemlerde aylık ort. +{recent_avg_profit:,.2f} {currency})."
+                if is_tr else
+                f"Cash-flow positive (+{recent_avg_profit:,.2f} {currency}/month avg over recent periods)."
+            ),
         }
     else:
         net_burn = round(-recent_avg_profit, 2)
@@ -620,18 +617,16 @@ def get_financial_summary_service(
             "avg_monthly_net_burn": net_burn,
             "runway_months": runway_months,
             "status": r_status,
-            "message": f"At {net_burn:,.2f} {currency}/month burn, cash balance covers {runway_months} months.",
+            "message": (
+                f"Aylık {net_burn:,.2f} {currency} nakit yakımıyla mevcut bakiye {runway_months} ay yeter."
+                if is_tr else
+                f"At {net_burn:,.2f} {currency}/month burn, cash balance covers {runway_months} months."
+            ),
         }
 
     # Monthly Break-Even Revenue
-    active_payroll = sum(float(p.get("monthly_salary") or 0.0) + float(p.get("overtime_expense") or 0.0) for p in personnel)
     avg_rent = (rent_total / periods_count) if periods_count else 0.0
     avg_pers = (pers_total / periods_count) if periods_count else 0.0
-    used_active_payroll = False
-    if periods_count and avg_pers == 0.0 and active_payroll > 0.0:
-        avg_pers = active_payroll
-        used_active_payroll = True
-
     monthly_fixed_costs = round(avg_rent + avg_pers, 2)
     avg_variable_costs = ((mark_total + mat_total + other_total) / periods_count) if periods_count else 0.0
     variable_ratio = min(0.95, avg_variable_costs / avg_rev) if avg_rev > 0 else 0.0
@@ -639,14 +634,18 @@ def get_financial_summary_service(
 
     if not sorted_records:
         break_even = {
-            "monthly_fixed_costs": round(active_payroll, 2),
+            "monthly_fixed_costs": 0.0,
             "variable_cost_ratio": 0.0,
             "contribution_margin_ratio": 1.0,
             "break_even_revenue": None,
             "latest_revenue": 0.0,
             "coverage_ratio": None,
             "status": "insufficient_data",
-            "note": "Add monthly records with revenue and expense categories to compute break-even revenue.",
+            "note": (
+                "Başabaş gelirini hesaplamak için gelir ve gider kategorilerini içeren aylık kayıtlar ekleyin."
+                if is_tr else
+                "Add monthly records with revenue and expense categories to compute break-even revenue."
+            ),
         }
     else:
         be_rev = round(monthly_fixed_costs / contribution_margin_ratio, 2) if contribution_margin_ratio > 0 else None
@@ -657,11 +656,14 @@ def get_financial_summary_service(
             if (be_rev is not None and l_rev >= be_rev)
             else ("below_breakeven" if be_rev is not None else "insufficient_data")
         )
-        note_parts = ["Fixed costs = avg rent + personnel; variable costs = material + marketing + other."]
-        if used_active_payroll:
-            note_parts.append("Used active payroll roster since historical personnel_expense was 0.")
-        if uncategorized_total > 0:
-            note_parts.append("Some expenses are uncategorized; break-even accuracy improves with full categorization.")
+        if is_tr:
+            note_parts = ["Sabit giderler = ort. kira + personel; değişken giderler = malzeme + pazarlama + diğer."]
+            if uncategorized_total > 0:
+                note_parts.append("Kategorize edilmemiş giderler mevcut; tam kategorizasyon başabaş doğruluğunu artırır.")
+        else:
+            note_parts = ["Fixed costs = avg rent + personnel; variable costs = material + marketing + other."]
+            if uncategorized_total > 0:
+                note_parts.append("Some expenses are uncategorized; break-even accuracy improves with full categorization.")
         break_even = {
             "monthly_fixed_costs": monthly_fixed_costs,
             "variable_cost_ratio": round(variable_ratio, 4),
@@ -772,11 +774,80 @@ def get_financial_summary_service(
             "status": "better" if exp_ratio <= benchmarks["avg_expense_ratio"] else "worse",
         })
 
-    anomalies = detect_anomalies(sorted_records, products, current_user["id"], conn)
+    anomalies = detect_anomalies(sorted_records, products, current_user["id"], conn, lang=resolved_lang)
     uncosted_count = sum(1 for p in products if p.get("cost_per_unit") is None)
     uncategorized_ratio = round((uncategorized_total / total_expenses) * 100, 2) if total_expenses > 0 else 0.0
 
+    # Structured bilingual takeaways for Overview
+    takeaways = []
+    if not sorted_records:
+        takeaways.append(_make_takeaway(
+            key="no_records",
+            severity="info",
+            title_en="Add Monthly Financial Data",
+            title_tr="Aylık Finansal Veri Ekleyin",
+            detail_en="Upload a CSV/Excel file or load demo data to unlock cash runway, break-even, and 3-month projections.",
+            detail_tr="Nakit ömrü, başabaş ve 3 aylık projeksiyonları görmek için CSV/Excel yükleyin veya demo verisi açın.",
+            lang=resolved_lang,
+        ))
+    else:
+        if cash_runway["status"] in {"critical", "warning"}:
+            takeaways.append(_make_takeaway(
+                key="cash_runway_burn",
+                severity=cash_runway["status"],
+                title_en=f"{cash_runway['runway_months']} Months Cash Runway",
+                title_tr=f"{cash_runway['runway_months']} Ay Nakit Ömrü",
+                detail_en=f"Recent average net burn is {cash_runway['avg_monthly_net_burn']:,.2f} {currency}/month against {cash_balance:,.2f} {currency} cash.",
+                detail_tr=f"Son dönem ortalama net nakit yakımı aylık {cash_runway['avg_monthly_net_burn']:,.2f} {currency}; mevcut nakit {cash_balance:,.2f} {currency}.",
+                lang=resolved_lang,
+            ))
+        elif cash_runway["status"] == "profitable":
+            takeaways.append(_make_takeaway(
+                key="cash_flow_positive",
+                severity="success",
+                title_en="Positive Cash Generation",
+                title_tr="Pozitif Nakit Üretimi",
+                detail_en=f"Recent periods average +{recent_avg_profit:,.2f} {currency}/month net cash flow.",
+                detail_tr=f"Son dönemlerde aylık ortalama +{recent_avg_profit:,.2f} {currency} net nakit akışı sağlanıyor.",
+                lang=resolved_lang,
+            ))
+
+        if break_even["break_even_revenue"] is not None:
+            be_val = break_even["break_even_revenue"]
+            if break_even["status"] == "above_breakeven":
+                takeaways.append(_make_takeaway(
+                    key="above_breakeven",
+                    severity="success",
+                    title_en="Above Monthly Break-Even",
+                    title_tr="Aylık Başabaş Üzerinde",
+                    detail_en=f"Latest revenue ({latest_period['revenue']:,.2f} {currency}) exceeds break-even ({be_val:,.2f} {currency}).",
+                    detail_tr=f"Son dönem geliri ({latest_period['revenue']:,.2f} {currency}), başabaş noktasının ({be_val:,.2f} {currency}) üzerinde.",
+                    lang=resolved_lang,
+                ))
+            else:
+                takeaways.append(_make_takeaway(
+                    key="below_breakeven",
+                    severity="warning",
+                    title_en="Below Monthly Break-Even",
+                    title_tr="Aylık Başabaş Altında",
+                    detail_en=f"Latest revenue ({latest_period['revenue']:,.2f} {currency}) is below break-even ({be_val:,.2f} {currency}).",
+                    detail_tr=f"Son dönem geliri ({latest_period['revenue']:,.2f} {currency}), başabaş noktasının ({be_val:,.2f} {currency}) altında.",
+                    lang=resolved_lang,
+                ))
+
+        if uncosted_count > 0 or uncategorized_ratio > 10:
+            takeaways.append(_make_takeaway(
+                key="data_completeness",
+                severity="info",
+                title_en="Improve Cost Visibility",
+                title_tr="Maliyet Görünürlüğünü Artırın",
+                detail_en=f"{uncosted_count} uncosted product(s) and {uncategorized_ratio:.1f}% uncategorized expenses.",
+                detail_tr=f"{uncosted_count} maliyetsiz ürün ve %{uncategorized_ratio:.1f} kategorize edilmemiş gider bulunuyor.",
+                lang=resolved_lang,
+            ))
+
     return {
+        "lang": resolved_lang,
         "currency": currency,
         "cash_balance": round(cash_balance, 2),
         "periods_count": periods_count,
@@ -814,6 +885,7 @@ def get_financial_summary_service(
             "actuals": actuals,
             "comparisons": comparisons,
         },
+        "takeaways": takeaways,
         "anomalies": anomalies,
         "data_completeness": {
             "has_records": periods_count > 0,

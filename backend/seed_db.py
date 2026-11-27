@@ -10,9 +10,6 @@ def seed_demo_data_for_user(user_id: int, conn, set_default_cash_if_zero: bool =
     # Clean existing user data so demo seeding is idempotent
     cursor.execute("DELETE FROM financial_records WHERE user_id = ?", (user_id,))
     cursor.execute("DELETE FROM products WHERE user_id = ?", (user_id,))
-    cursor.execute("DELETE FROM personnel WHERE user_id = ?", (user_id,))
-    cursor.execute("DELETE FROM restaurant_menu WHERE user_id = ?", (user_id,))
-    cursor.execute("DELETE FROM actions WHERE user_id = ?", (user_id,))
     cursor.execute("DELETE FROM chat_history WHERE user_id = ?", (user_id,))
     invalidate_analysis_cache(user_id, conn)
 
@@ -60,50 +57,9 @@ def seed_demo_data_for_user(user_id: int, conn, set_default_cash_if_zero: bool =
             (user_id, p["name"], p["revenue"], p["units"], p["cost"]),
         )
 
-    personnel = [
-        {"name": "John", "surname": "Doe", "role": "Chef", "salary": 4500.0, "overtime_hours": 24.5, "overtime_rate": 35.0},
-        {"name": "Alice", "surname": "Smith", "role": "Kitchen Assistant", "salary": 2800.0, "overtime_hours": 10.0, "overtime_rate": 20.0},
-        {"name": "Michael", "surname": "Johnson", "role": "Waiter", "salary": 2500.0, "overtime_hours": 0.0, "overtime_rate": 18.0},
-    ]
-    for p in personnel:
-        overtime_expense = p["overtime_hours"] * p["overtime_rate"]
-        cursor.execute(
-            """
-            INSERT INTO personnel (user_id, name, surname, role, monthly_salary, overtime_hours, overtime_rate, overtime_expense)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (user_id, p["name"], p["surname"], p["role"], p["salary"], p["overtime_hours"], p["overtime_rate"], overtime_expense),
-        )
-
-    menu = [
-        {"name": "Classic Burger Combo", "category": "Food", "price": 15.0, "cost": 6.80},
-        {"name": "Pepperoni Pizza Slice", "category": "Food", "price": 9.0, "cost": 3.20},
-        {"name": "Iced Latte", "category": "Drink", "price": 5.0, "cost": 1.10},
-        {"name": "San Sebastian Cheesecake", "category": "Food", "price": 10.0, "cost": 2.80},
-    ]
-    for m in menu:
-        cursor.execute(
-            "INSERT INTO restaurant_menu (user_id, item_name, category, sale_price, portion_cost) VALUES (?, ?, ?, ?, ?)",
-            (user_id, m["name"], m["category"], m["price"], m["cost"]),
-        )
-
-    actions = [
-        {"title": "Optimize Classic Burger portion sizes to reduce food-cost", "status": "TODO", "impact": "+$1,200 estimated savings", "val": 1200.0},
-        {"title": "Adjust weekend shift schedules to reduce chef overtime costs", "status": "TODO", "impact": "+$600 estimated savings", "val": 600.0},
-        {"title": "Renegotiate packaging costs with local distributors", "status": "TODO", "impact": "+$400 estimated savings", "val": 400.0},
-    ]
-    for a in actions:
-        cursor.execute(
-            "INSERT INTO actions (user_id, title, status, impact, financial_impact_value) VALUES (?, ?, ?, ?, ?)",
-            (user_id, a["title"], a["status"], a["impact"], a["val"]),
-        )
-
     return {
         "records": len(months_data),
         "products": len(products),
-        "personnel": len(personnel),
-        "menu": len(menu),
-        "actions": len(actions),
     }
 
 

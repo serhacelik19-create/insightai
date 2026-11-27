@@ -131,13 +131,15 @@ def init_db():
         business_name VARCHAR(255) DEFAULT 'My Business',
         business_type VARCHAR(255) DEFAULT 'general',
         currency VARCHAR(10) DEFAULT 'USD',
-        cash_balance DOUBLE PRECISION DEFAULT 0
+        cash_balance DOUBLE PRECISION DEFAULT 0,
+        language VARCHAR(10) DEFAULT 'en'
     )
     """)
 
     # Safe schema migrations for existing databases
     conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS currency VARCHAR(10) DEFAULT 'USD'")
     conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS cash_balance DOUBLE PRECISION DEFAULT 0")
+    conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS language VARCHAR(10) DEFAULT 'en'")
     
     # Financial records table
     conn.execute("""
@@ -184,20 +186,6 @@ def init_db():
     )
     """)
     
-    # Actions table
-    conn.execute("""
-    CREATE TABLE IF NOT EXISTS actions (
-        id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL,
-        title VARCHAR(550) NOT NULL,
-        status VARCHAR(50) DEFAULT 'TODO',
-        impact VARCHAR(255),
-        financial_impact_value DOUBLE PRECISION DEFAULT 0,
-        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-    )
-    """)
-    
     # Scenario results table
     conn.execute("""
     CREATE TABLE IF NOT EXISTS scenario_results (
@@ -229,39 +217,12 @@ def init_db():
         user_id INTEGER UNIQUE NOT NULL,
         summary TEXT NOT NULL,
         insights TEXT NOT NULL,
+        language VARCHAR(10) DEFAULT 'en',
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )
     """)
-    
-    # Personnel table
-    conn.execute("""
-    CREATE TABLE IF NOT EXISTS personnel (
-        id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL,
-        name VARCHAR(255) NOT NULL,
-        surname VARCHAR(255) NOT NULL,
-        role VARCHAR(255) NOT NULL,
-        monthly_salary DOUBLE PRECISION DEFAULT 0,
-        overtime_hours DOUBLE PRECISION DEFAULT 0,
-        overtime_rate DOUBLE PRECISION DEFAULT 0,
-        overtime_expense DOUBLE PRECISION DEFAULT 0,
-        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-    )
-    """)
-    
-    # Restaurant menu table
-    conn.execute("""
-    CREATE TABLE IF NOT EXISTS restaurant_menu (
-        id SERIAL PRIMARY KEY,
-        user_id INTEGER NOT NULL,
-        item_name VARCHAR(255) NOT NULL,
-        category VARCHAR(255) NOT NULL,
-        sale_price DOUBLE PRECISION NOT NULL,
-        portion_cost DOUBLE PRECISION NOT NULL,
-        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
-    )
-    """)
+    conn.execute("ALTER TABLE analysis_cache ADD COLUMN IF NOT EXISTS language VARCHAR(10) DEFAULT 'en'")
     
     conn.commit()
     conn.close()

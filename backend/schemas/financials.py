@@ -18,13 +18,3 @@ class ProductCreate(BaseModel):
     revenue: float
     units: int
     cost_per_unit: Optional[float] = None
-
-
-class ActionCreate(BaseModel):
-    title: str
-    impact: Optional[str] = None
-    financial_impact_value: Optional[float] = 0.0
-
-
-class ActionUpdate(BaseModel):
-    status: str

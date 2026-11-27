@@ -1,6 +1,9 @@
+import csv
+import io
 import json
 from typing import Optional, Dict, Any, List
 from fastapi import APIRouter, File, UploadFile, HTTPException, Depends, Form
+from fastapi.responses import StreamingResponse
 import pandas as pd
 from backend.database import get_db_connection
 from backend.security import get_current_user
@@ -165,6 +168,50 @@ def get_financial_data(current_user: dict = Depends(get_current_user)):
         "records": [_serialize_record(r) for r in records],
         "products": [_serialize_product(p) for p in products],
     }
+
+
+@router.get("/api/data/export")
+def export_financial_data_csv(current_user: dict = Depends(get_current_user)):
+    conn = get_db_connection()
+    try:
+        records = get_financial_records(current_user["id"], conn)
+    finally:
+        conn.close()
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+    writer.writerow([
+        "date",
+        "revenue",
+        "expenses",
+        "profit",
+        "rent_expense",
+        "personnel_expense",
+        "marketing_expense",
+        "material_expense",
+        "other_expense",
+        "uncategorized_expense",
+    ])
+    for r in records:
+        s = _serialize_record(r)
+        writer.writerow([
+            s["date"],
+            s["revenue"],
+            s["expenses"],
+            s["profit"],
+            s["rent_expense"],
+            s["personnel_expense"],
+            s["marketing_expense"],
+            s["material_expense"],
+            s["other_expense"],
+            s["uncategorized_expense"],
+        ])
+    output.seek(0)
+    return StreamingResponse(
+        iter([output.getvalue()]),
+        media_type="text/csv",
+        headers={"Content-Disposition": "attachment; filename=insightai_financial_records.csv"},
+    )
 
 
 @router.post("/api/demo")
