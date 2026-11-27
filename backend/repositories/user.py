@@ -1,26 +1,55 @@
 from typing import Optional
 
+
 def get_user_by_email(email: str, conn) -> Optional[dict]:
     row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
     return dict(row) if row else None
+
 
 def get_user_by_id(user_id: int, conn) -> Optional[dict]:
     row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
     return dict(row) if row else None
 
-def create_user(email: str, password_hash: str, business_name: str, business_type: str, conn) -> int:
+
+def create_user(
+    email: str,
+    password_hash: str,
+    business_name: str,
+    business_type: str,
+    conn,
+    currency: str = "USD",
+    cash_balance: float = 0.0,
+) -> int:
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO users (email, password_hash, business_name, business_type) VALUES (?, ?, ?, ?)",
-        (email, password_hash, business_name, business_type)
+        """
+        INSERT INTO users (email, password_hash, business_name, business_type, currency, cash_balance)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (email, password_hash, business_name, business_type, currency, cash_balance)
     )
     return cursor.lastrowid
 
-def update_profile(user_id: int, business_name: str, business_type: str, conn):
-    conn.execute(
-        "UPDATE users SET business_name = ?, business_type = ? WHERE id = ?",
-        (business_name, business_type, user_id)
-    )
+
+def update_profile(
+    user_id: int,
+    business_name: str,
+    business_type: str,
+    conn,
+    currency: Optional[str] = None,
+    cash_balance: Optional[float] = None,
+):
+    fields = ["business_name = ?", "business_type = ?"]
+    params = [business_name, business_type]
+    if currency is not None:
+        fields.append("currency = ?")
+        params.append(currency)
+    if cash_balance is not None:
+        fields.append("cash_balance = ?")
+        params.append(float(cash_balance))
+    params.append(user_id)
+    conn.execute(f"UPDATE users SET {', '.join(fields)} WHERE id = ?", tuple(params))
+
 
 def update_credentials(user_id: int, email: Optional[str], password_hash: Optional[str], conn):
     if email and password_hash:

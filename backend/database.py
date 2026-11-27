@@ -4,7 +4,9 @@ from backend.config import settings
 
 db_url = settings.DATABASE_URL
 if db_url.startswith("postgres://"):
-    db_url = db_url.replace("postgres://", "postgresql://", 1)
+    db_url = db_url.replace("postgres://", "postgresql+psycopg2://", 1)
+elif db_url.startswith("postgresql://"):
+    db_url = db_url.replace("postgresql://", "postgresql+psycopg2://", 1)
 
 engine = create_engine(
     db_url,
@@ -127,9 +129,15 @@ def init_db():
         email VARCHAR(255) UNIQUE NOT NULL,
         password_hash VARCHAR(255) NOT NULL,
         business_name VARCHAR(255) DEFAULT 'My Business',
-        business_type VARCHAR(255) DEFAULT 'general'
+        business_type VARCHAR(255) DEFAULT 'general',
+        currency VARCHAR(10) DEFAULT 'USD',
+        cash_balance DOUBLE PRECISION DEFAULT 0
     )
     """)
+
+    # Safe schema migrations for existing databases
+    conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS currency VARCHAR(10) DEFAULT 'USD'")
+    conn.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS cash_balance DOUBLE PRECISION DEFAULT 0")
     
     # Financial records table
     conn.execute("""
@@ -158,10 +166,11 @@ def init_db():
         name VARCHAR(255) NOT NULL,
         revenue DOUBLE PRECISION NOT NULL,
         units INTEGER NOT NULL,
-        cost_per_unit DOUBLE PRECISION DEFAULT 0,
+        cost_per_unit DOUBLE PRECISION DEFAULT NULL,
         FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
     )
     """)
+    conn.execute("ALTER TABLE products ALTER COLUMN cost_per_unit DROP DEFAULT")
     
     # Chat history table
     conn.execute("""

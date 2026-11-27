@@ -15,4 +15,16 @@ class Settings:
     CORS_ORIGINS = [origin.strip() for origin in os.getenv("CORS_ORIGINS", "http://localhost:5173,http://localhost:3000").split(",") if origin.strip()]
     ACCESS_TOKEN_EXPIRE_HOURS = int(os.getenv("ACCESS_TOKEN_EXPIRE_HOURS", "24"))
 
+    @property
+    def has_openrouter(self) -> bool:
+        return bool(self.OPENROUTER_API_KEY and not self.OPENROUTER_API_KEY.startswith("your_"))
+
+    @property
+    def has_gemini(self) -> bool:
+        return bool(self.GEMINI_API_KEY and not self.GEMINI_API_KEY.startswith("your_"))
+
+    @property
+    def has_ai_key(self) -> bool:
+        return self.has_openrouter or self.has_gemini
+
 settings = Settings()

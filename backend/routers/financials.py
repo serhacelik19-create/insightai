@@ -1,18 +1,156 @@
-import re
-from datetime import datetime
-from fastapi import APIRouter, File, UploadFile, HTTPException, Depends
+import json
+from typing import Optional, Dict, Any, List
+from fastapi import APIRouter, File, UploadFile, HTTPException, Depends, Form
 import pandas as pd
 from backend.database import get_db_connection
 from backend.security import get_current_user
 from backend.schemas.financials import FinancialRecordCreate, ProductCreate
+from backend.seed_db import seed_demo_data_for_user
+from backend.utils.dates import normalize_period_date, extract_year_from_period
+from backend.repositories.analytics import invalidate_analysis_cache
 from backend.repositories.financials import (
-    get_financial_records, get_products, delete_all_financial_records,
-    delete_all_products, insert_financial_record, insert_product,
-    get_financial_record_by_id, get_product_by_id, delete_financial_record,
-    delete_product
+    get_financial_records,
+    get_products,
+    delete_all_financial_records,
+    delete_all_products,
+    insert_financial_record,
+    update_financial_record,
+    upsert_financial_record,
+    insert_product,
+    update_product,
+    upsert_product,
+    get_financial_record_by_id,
+    get_product_by_id,
+    delete_financial_record,
+    delete_product,
 )
 
 router = APIRouter(tags=["Financials"])
+
+FIELD_SYNONYMS: Dict[str, List[str]] = {
+    "date": ["date", "tarih", "ay", "month", "tarihler", "dönem", "donem", "period", "yıl", "yil"],
+    "revenue": ["revenue", "gelir", "ciro", "kazanç", "kazanc", "satis", "satış", "tutar", "gelirler", "satış tutarı", "sales_revenue"],
+    "expenses": ["expenses", "gider", "giderler", "expense", "harcama", "harcamalar", "total_expenses"],
+    "product": ["product", "ürün", "urun", "hizmet", "ürünler", "urunler", "product_name", "item", "name", "ad", "isim", "ürün adı"],
+    "units": ["units", "adet", "miktar", "sales", "satışlar", "satıslar", "sayı", "sayi", "satış adedi", "quantity", "qty"],
+    "cost_per_unit": ["cost_per_unit", "birim_maliyet", "maliyet_adet", "birim maliyet", "unit_cost", "cogs_per_unit"],
+    "rent_expense": ["rent", "kira", "kiralar", "kira gideri", "rent_expense"],
+    "personnel_expense": ["personnel", "personel", "staff", "maaş", "maas", "personel gideri", "personnel_expense", "payroll"],
+    "marketing_expense": ["marketing", "pazarlama", "reklam", "reklam gideri", "tanıtım", "marketing_expense"],
+    "material_expense": ["material", "malzeme", "hammadde", "cogs", "ürün maliyeti", "urun maliyeti", "malzeme gideri", "material_expense"],
+    "other_expense": ["other", "diğer", "diger", "diğer giderler", "other_expense", "misc"],
+}
+
+MAPPING_ALIASES = {
+    "name": "product",
+    "rent": "rent_expense",
+    "personnel": "personnel_expense",
+    "marketing": "marketing_expense",
+    "material": "material_expense",
+    "other": "other_expense",
+}
+
+
+def _serialize_record(r: Dict[str, Any]) -> Dict[str, Any]:
+    rent = float(r.get("rent_expense") or 0.0)
+    pers = float(r.get("personnel_expense") or 0.0)
+    mark = float(r.get("marketing_expense") or 0.0)
+    mat = float(r.get("material_expense") or 0.0)
+    other = float(r.get("other_expense") or 0.0)
+    expenses = float(r.get("expenses") or 0.0)
+    uncategorized = max(0.0, round(expenses - (rent + pers + mark + mat + other), 2))
+    return {
+        "id": r["id"],
+        "date": r["date"],
+        "year": r.get("year") or extract_year_from_period(r["date"]),
+        "revenue": float(r["revenue"]),
+        "expenses": expenses,
+        "profit": float(r["profit"]),
+        "rent_expense": rent,
+        "personnel_expense": pers,
+        "marketing_expense": mark,
+        "material_expense": mat,
+        "other_expense": other,
+        "uncategorized_expense": uncategorized,
+    }
+
+
+def _serialize_product(p: Dict[str, Any]) -> Dict[str, Any]:
+    cpu = p.get("cost_per_unit")
+    return {
+        "id": p["id"],
+        "name": p["name"],
+        "revenue": float(p["revenue"]),
+        "units": int(p["units"]),
+        "cost_per_unit": float(cpu) if cpu is not None else None,
+        "is_costed": cpu is not None,
+    }
+
+
+def _read_dataframe(file: UploadFile) -> pd.DataFrame:
+    filename = (file.filename or "").lower()
+    if filename.endswith(".csv"):
+        return pd.read_csv(file.file)
+    if filename.endswith((".xls", ".xlsx")):
+        return pd.read_excel(file.file)
+    raise HTTPException(status_code=400, detail="Only CSV or Excel (.csv, .xls, .xlsx) files are supported.")
+
+
+def _safe_float(val: Any, default: Optional[float] = 0.0) -> Optional[float]:
+    if val is None or pd.isna(val) or str(val).strip() == "":
+        return default
+    try:
+        return float(val)
+    except (ValueError, TypeError):
+        return default
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    if val is None or pd.isna(val) or str(val).strip() == "":
+        return default
+    try:
+        return int(float(val))
+    except (ValueError, TypeError):
+        return default
+
+
+def _resolve_column_mappings(
+    raw_columns: List[str],
+    user_mapping: Optional[Dict[str, Optional[str]]] = None,
+) -> tuple[Dict[str, Optional[str]], List[str]]:
+    lower_to_orig = {c.strip().lower(): c for c in raw_columns}
+    resolved: Dict[str, Optional[str]] = {}
+
+    normalized_user_map: Dict[str, Optional[str]] = {}
+    if user_mapping:
+        for k, v in user_mapping.items():
+            canonical = MAPPING_ALIASES.get(k, k)
+            normalized_user_map[canonical] = v
+
+    for field, synonyms in FIELD_SYNONYMS.items():
+        if field in normalized_user_map:
+            chosen = normalized_user_map[field]
+            if chosen is None or str(chosen).strip() == "":
+                resolved[field] = None
+            else:
+                chosen_lower = str(chosen).strip().lower()
+                if chosen_lower not in lower_to_orig:
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"Mapped column '{chosen}' for field '{field}' was not found in the uploaded file.",
+                    )
+                resolved[field] = lower_to_orig[chosen_lower]
+        else:
+            matched_orig = next(
+                (lower_to_orig[col_l] for col_l in lower_to_orig if col_l in synonyms),
+                None,
+            )
+            resolved[field] = matched_orig
+
+    used_cols = {col for col in resolved.values() if col is not None}
+    unmatched = [c for c in raw_columns if c not in used_cols]
+    return resolved, unmatched
+
 
 @router.get("/api/data")
 def get_financial_data(current_user: dict = Depends(get_current_user)):
@@ -22,302 +160,401 @@ def get_financial_data(current_user: dict = Depends(get_current_user)):
         products = get_products(current_user["id"], conn)
     finally:
         conn.close()
-    
-    # API endpoints response format includes removing unwanted database fields like 'id' from record response?
-    # Actually, in main.py:
-    # "SELECT date, revenue, expenses, profit, rent_expense, personnel_expense, marketing_expense, material_expense, other_expense FROM financial_records WHERE user_id = ?"
-    # "SELECT name, revenue, units, cost_per_unit FROM products WHERE user_id = ?"
-    # So we should clean or select only the required fields to match original API behaviour exactly!
-    # Let's clean the dictionary for safety.
-    cleaned_records = []
-    for r in records:
-        cleaned_records.append({
-            "date": r["date"],
-            "revenue": r["revenue"],
-            "expenses": r["expenses"],
-            "profit": r["profit"],
-            "rent_expense": r["rent_expense"],
-            "personnel_expense": r["personnel_expense"],
-            "marketing_expense": r["marketing_expense"],
-            "material_expense": r["material_expense"],
-            "other_expense": r["other_expense"]
-        })
-        
-    cleaned_products = []
-    for p in products:
-        cleaned_products.append({
-            "name": p["name"],
-            "revenue": p["revenue"],
-            "units": p["units"],
-            "cost_per_unit": p["cost_per_unit"]
-        })
-        
+
     return {
-        "records": cleaned_records,
-        "products": cleaned_products
+        "records": [_serialize_record(r) for r in records],
+        "products": [_serialize_product(p) for p in products],
     }
 
-@router.post("/api/upload")
-async def upload_file(file: UploadFile = File(...), current_user: dict = Depends(get_current_user)):
-    filename = file.filename.lower()
-    
+
+@router.post("/api/demo")
+def load_demo_data(current_user: dict = Depends(get_current_user)):
+    conn = get_db_connection()
     try:
-        if filename.endswith(".csv"):
-            df = pd.read_csv(file.file)
-        elif filename.endswith((".xls", ".xlsx")):
-            df = pd.read_excel(file.file)
+        counts = seed_demo_data_for_user(current_user["id"], conn, set_default_cash_if_zero=True)
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to load demo data: {str(e)}")
+    finally:
+        conn.close()
+
+    return {
+        "status": "success",
+        "message": "Demo data loaded successfully.",
+        "seeded": counts,
+    }
+
+
+@router.post("/api/upload/preview")
+async def preview_upload_file(file: UploadFile = File(...), current_user: dict = Depends(get_current_user)):
+    try:
+        df = _read_dataframe(file)
+        raw_columns = [str(c).strip() for c in df.columns]
+        df.columns = raw_columns
+
+        suggested_mapping, unmatched_columns = _resolve_column_mappings(raw_columns)
+
+        if suggested_mapping.get("product"):
+            detected_type = "products"
+        elif suggested_mapping.get("date") or suggested_mapping.get("expenses"):
+            detected_type = "records"
         else:
-            raise HTTPException(status_code=400, detail="Only CSV or Excel files are supported.")
-        
-        df.columns = [c.strip().lower() for c in df.columns]
-        
-        records = []
-        products = []
-        
-        date_syns = ["date", "tarih", "ay", "month", "tarihler", "dönem", "donem", "yıl", "yil"]
-        rev_syns = ["revenue", "gelir", "ciro", "kazanç", "kazanc", "satis", "satış", "tutar", "gelirler", "satış tutarı"]
-        exp_syns = ["expenses", "gider", "giderler", "maliyet", "expense", "harcama", "harcamalar"]
-        prod_syns = ["product", "ürün", "urun", "hizmet", "ürünler", "urunler", "ad", "isim", "ürün adı"]
-        units_syns = ["units", "adet", "miktar", "sales", "satışlar", "satıslar", "sayı", "sayi", "satış adedi"]
-        rent_syns = ["rent", "kira", "kiralar", "kira gideri", "rent_expense"]
-        personnel_syns = ["personnel", "personel", "staff", "maaş", "maas", "personel gideri", "personnel_expense"]
-        marketing_syns = ["marketing", "pazarlama", "reklam", "reklam gideri", "tanıtım", "marketing_expense"]
-        material_syns = ["material", "malzeme", "hammadde", "cogs", "ürün maliyeti", "urun maliyeti", "malzeme gideri", "material_expense"]
-        cost_per_unit_syns = ["cost_per_unit", "birim_maliyet", "maliyet_adet", "maliyet", "birim maliyet"]
-        
-        date_col = next((c for c in df.columns if c in date_syns), None)
-        rev_col = next((c for c in df.columns if c in rev_syns), None)
-        exp_col = next((c for c in df.columns if c in exp_syns), None)
-        prod_col = next((c for c in df.columns if c in prod_syns), None)
-        units_col = next((c for c in df.columns if c in units_syns), None)
-        rent_col = next((c for c in df.columns if c in rent_syns), None)
-        personnel_col = next((c for c in df.columns if c in personnel_syns), None)
-        marketing_col = next((c for c in df.columns if c in marketing_syns), None)
-        material_col = next((c for c in df.columns if c in material_syns), None)
-        cost_per_unit_col = next((c for c in df.columns if c in cost_per_unit_syns), None)
-        
+            detected_type = "unknown"
+
+        sample_df = df.head(5).where(pd.notna(df.head(5)), None)
+        sample_rows = []
+        for _, row in sample_df.iterrows():
+            clean_row = {}
+            for col in raw_columns:
+                val = row[col]
+                if hasattr(val, "isoformat"):
+                    clean_row[col] = val.isoformat()
+                else:
+                    clean_row[col] = val
+            sample_rows.append(clean_row)
+
+        return {
+            "columns": raw_columns,
+            "sample_rows": sample_rows,
+            "total_rows": int(len(df)),
+            "suggested_mapping": suggested_mapping,
+            "unmatched_columns": unmatched_columns,
+            "detected_type": detected_type,
+        }
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Unable to preview file: {str(e)}")
+
+
+@router.post("/api/upload")
+async def upload_file(
+    file: UploadFile = File(...),
+    column_mapping: Optional[str] = Form(None),
+    import_mode: str = Form("merge"),
+    current_user: dict = Depends(get_current_user),
+):
+    mode = (import_mode or "merge").strip().lower()
+    if mode not in {"merge", "replace"}:
+        raise HTTPException(status_code=400, detail="Invalid import_mode. Supported values: 'merge', 'replace'.")
+
+    parsed_mapping: Optional[Dict[str, Optional[str]]] = None
+    if column_mapping:
+        try:
+            loaded = json.loads(column_mapping)
+            if not isinstance(loaded, dict):
+                raise ValueError("column_mapping must be a JSON object.")
+            parsed_mapping = loaded
+        except Exception as e:
+            raise HTTPException(status_code=400, detail=f"Invalid column_mapping JSON: {str(e)}")
+
+    try:
+        df = _read_dataframe(file)
+        raw_columns = [str(c).strip() for c in df.columns]
+        df.columns = raw_columns
+
+        mapping, unmatched_columns = _resolve_column_mappings(raw_columns, parsed_mapping)
+
+        date_col = mapping.get("date")
+        rev_col = mapping.get("revenue")
+        exp_col = mapping.get("expenses")
+        prod_col = mapping.get("product")
+        units_col = mapping.get("units")
+        rent_col = mapping.get("rent_expense")
+        personnel_col = mapping.get("personnel_expense")
+        marketing_col = mapping.get("marketing_expense")
+        material_col = mapping.get("material_expense")
+        other_col = mapping.get("other_expense")
+        cpu_col = mapping.get("cost_per_unit")
+
         quality_score = 100
-        strong_points = []
-        missing_points = []
-        
+        strong_points: List[str] = []
+        missing_points: List[str] = []
+
         total_cells = df.size
         empty_cells = int(df.isna().sum().sum())
-        empty_ratio = empty_cells / total_cells if total_cells > 0 else 0
+        empty_ratio = empty_cells / total_cells if total_cells > 0 else 0.0
         if empty_ratio > 0.2:
             quality_score -= 20
-            missing_points.append(f"Data contains {empty_ratio*100:.0f}% empty cells.")
+            missing_points.append(f"Dataset contains {empty_ratio * 100:.0f}% empty cells.")
         elif empty_ratio > 0:
             quality_score -= 5
-            missing_points.append(f"A small amount ({empty_ratio*100:.0f}%) of empty cells detected.")
+            missing_points.append(f"Dataset contains {empty_ratio * 100:.0f}% empty cells.")
         else:
-            strong_points.append("No empty cells, data integrity is perfect.")
-        
+            strong_points.append("No empty cells detected.")
+
         negative_issues = False
-        if rev_col and pd.to_numeric(df[rev_col], errors='coerce').fillna(0).lt(0).any():
-            negative_issues = True
-            missing_points.append("Negative values found in Revenue column.")
-        if exp_col and pd.to_numeric(df[exp_col], errors='coerce').fillna(0).lt(0).any():
-            negative_issues = True
-            missing_points.append("Negative values found in Expenses column.")
-        if units_col and pd.to_numeric(df[units_col], errors='coerce').fillna(0).lt(0).any():
-            negative_issues = True
-            missing_points.append("Negative values found in Units column.")
+        for col, label in [(rev_col, "Revenue"), (exp_col, "Expenses"), (units_col, "Units")]:
+            if col and pd.to_numeric(df[col], errors="coerce").fillna(0).lt(0).any():
+                negative_issues = True
+                missing_points.append(f"Negative values detected in {label} column.")
         if negative_issues:
             quality_score -= 15
-            
-        if date_col:
-            converted = pd.to_datetime(df[date_col], errors='coerce')
-            if converted.isna().all():
-                quality_score -= 10
-                missing_points.append("Date formats are non-standard (could be text-based).")
-            else:
-                strong_points.append("Dates detected in standard format.")
-        else:
-            quality_score -= 20
-            missing_points.append("Date/Period column is missing.")
-            
+
         if not rev_col:
             quality_score -= 20
-            missing_points.append("Revenue column is missing.")
+            missing_points.append("Revenue column is missing or unmapped.")
         if not exp_col and not prod_col:
             quality_score -= 20
-            missing_points.append("Expenses or product details are missing.")
+            missing_points.append("Expenses or Product column is missing or unmapped.")
+
         if len(df) >= 6:
             quality_score = min(100, quality_score + 10)
-            strong_points.append("At least 6 periods of data detected (strong trend analysis).")
+            strong_points.append("At least 6 periods/rows detected for trend analysis.")
         elif len(df) < 3:
             quality_score -= 10
-            missing_points.append("Dataset is too short for trend analysis.")
-            
-        quality_score = max(0, min(100, int(quality_score)))
-        
+            missing_points.append("Dataset has fewer than 3 rows; trend confidence is limited.")
+
+        records: List[Dict[str, Any]] = []
+        products: List[Dict[str, Any]] = []
+        skipped_invalid_dates = 0
+
         if prod_col:
+            uncosted_rows = 0
             for _, row in df.iterrows():
-                try:
-                    rev_val = float(row[rev_col]) if (rev_col and not pd.isna(row[rev_col])) else 0.0
-                except (ValueError, TypeError):
-                    rev_val = 0.0
-                try:
-                    units_val = int(row[units_col]) if (units_col and not pd.isna(row[units_col])) else 0
-                except (ValueError, TypeError):
-                    units_val = 0
-                try:
-                    cpu_val = float(row[cost_per_unit_col]) if (cost_per_unit_col and not pd.isna(row[cost_per_unit_col])) else 0.0
-                except (ValueError, TypeError):
-                    cpu_val = 0.0
-                
-                if cpu_val == 0.0 and rev_val > 0 and units_val > 0:
-                    cpu_val = round((rev_val / units_val) * 0.4, 2)
-                    
+                name_val = str(row[prod_col]).strip() if pd.notna(row[prod_col]) else ""
+                if not name_val:
+                    continue
+                rev_val = _safe_float(row[rev_col], 0.0) if rev_col else 0.0
+                units_val = _safe_int(row[units_col], 0) if units_col else 0
+                cpu_val = _safe_float(row[cpu_col], None) if cpu_col else None
+                if cpu_val is None:
+                    uncosted_rows += 1
                 products.append({
-                    "name": str(row[prod_col]) if not pd.isna(row[prod_col]) else "Unknown Product",
-                    "revenue": rev_val,
+                    "name": name_val,
+                    "revenue": float(rev_val or 0.0),
                     "units": units_val,
-                    "cost_per_unit": cpu_val
+                    "cost_per_unit": cpu_val,
                 })
+            if uncosted_rows > 0:
+                missing_points.append(f"{uncosted_rows} product row(s) have no unit cost and are marked as uncosted.")
         else:
+            if not date_col:
+                quality_score -= 20
+                missing_points.append("Date/Period column is missing or unmapped.")
+                raise HTTPException(
+                    status_code=400,
+                    detail="Date/Period column is required for financial records. Use column_mapping or include a Date column.",
+                )
+
             for _, row in df.iterrows():
-                try:
-                    rev_val = float(row[rev_col]) if (rev_col and not pd.isna(row[rev_col])) else 0.0
-                except (ValueError, TypeError):
-                    rev_val = 0.0
-                try:
-                    exp_val = float(row[exp_col]) if (exp_col and not pd.isna(row[exp_col])) else 0.0
-                except (ValueError, TypeError):
-                    exp_val = 0.0
-                try:
-                    rent_val = float(row[rent_col]) if (rent_col and not pd.isna(row[rent_col])) else 0.0
-                except (ValueError, TypeError):
-                    rent_val = 0.0
-                try:
-                    pers_val = float(row[personnel_col]) if (personnel_col and not pd.isna(row[personnel_col])) else 0.0
-                except (ValueError, TypeError):
-                    pers_val = 0.0
-                try:
-                    mark_val = float(row[marketing_col]) if (marketing_col and not pd.isna(row[marketing_col])) else 0.0
-                except (ValueError, TypeError):
-                    mark_val = 0.0
-                try:
-                    mat_val = float(row[material_col]) if (material_col and not pd.isna(row[material_col])) else 0.0
-                except (ValueError, TypeError):
-                    mat_val = 0.0
-                
-                if rent_val == 0.0 and pers_val == 0.0 and mark_val == 0.0 and mat_val == 0.0 and exp_val > 0:
-                    rent_val = round(exp_val * 0.15, 2)
-                    pers_val = round(exp_val * 0.30, 2)
-                    mark_val = round(exp_val * 0.10, 2)
-                    mat_val = round(exp_val * 0.35, 2)
-                    
-                other_val = max(0.0, round(exp_val - (rent_val + pers_val + mark_val + mat_val), 2))
-                
+                norm_date = normalize_period_date(row[date_col] if pd.notna(row[date_col]) else None)
+                if not norm_date:
+                    skipped_invalid_dates += 1
+                    continue
+
+                rev_val = float(_safe_float(row[rev_col], 0.0) or 0.0) if rev_col else 0.0
+                exp_val = float(_safe_float(row[exp_col], 0.0) or 0.0) if exp_col else 0.0
+                rent_val = float(_safe_float(row[rent_col], 0.0) or 0.0) if rent_col else 0.0
+                pers_val = float(_safe_float(row[personnel_col], 0.0) or 0.0) if personnel_col else 0.0
+                mark_val = float(_safe_float(row[marketing_col], 0.0) or 0.0) if marketing_col else 0.0
+                mat_val = float(_safe_float(row[material_col], 0.0) or 0.0) if material_col else 0.0
+                other_val = float(_safe_float(row[other_col], 0.0) or 0.0) if other_col else 0.0
+
                 records.append({
-                    "date": str(row[date_col]) if (date_col and not pd.isna(row[date_col])) else "Unknown Date",
+                    "date": norm_date,
+                    "year": extract_year_from_period(norm_date),
                     "revenue": rev_val,
                     "expenses": exp_val,
-                    "profit": rev_val - exp_val,
+                    "profit": round(rev_val - exp_val, 2),
                     "rent_expense": rent_val,
                     "personnel_expense": pers_val,
                     "marketing_expense": mark_val,
                     "material_expense": mat_val,
-                    "other_expense": other_val
+                    "other_expense": other_val,
                 })
-                
+
+            if skipped_invalid_dates > 0:
+                quality_score -= 10
+                missing_points.append(f"{skipped_invalid_dates} row(s) skipped due to unparseable dates.")
+            elif records:
+                strong_points.append("All period dates normalized cleanly to YYYY-MM.")
+
+        quality_score = max(0, min(100, int(quality_score)))
+
         if not records and not products:
-            raise HTTPException(status_code=400, detail="File content could not be matched with valid financial or product data.")
-            
+            raise HTTPException(
+                status_code=400,
+                detail="No valid financial records or product rows could be imported from the file.",
+            )
+
         conn = get_db_connection()
         try:
             if records:
-                delete_all_financial_records(current_user["id"], conn)
-                for rec in records:
-                    insert_financial_record(current_user["id"], rec, conn)
+                if mode == "replace":
+                    delete_all_financial_records(current_user["id"], conn)
+                    for rec in records:
+                        insert_financial_record(current_user["id"], rec, conn)
+                else:
+                    for rec in records:
+                        upsert_financial_record(current_user["id"], rec, conn)
             if products:
-                delete_all_products(current_user["id"], conn)
-                for prod in products:
-                    insert_product(current_user["id"], prod, conn)
+                if mode == "replace":
+                    delete_all_products(current_user["id"], conn)
+                    for prod in products:
+                        insert_product(current_user["id"], prod, conn)
+                else:
+                    for prod in products:
+                        upsert_product(current_user["id"], prod, conn)
+            invalidate_analysis_cache(current_user["id"], conn)
             conn.commit()
         finally:
             conn.close()
-            
+
         return {
             "status": "success",
-            "message": "File uploaded successfully and database updated.",
+            "message": "File imported successfully.",
+            "import_mode": mode,
             "records_count": len(records),
             "products_count": len(products),
             "quality_score": quality_score,
             "strong_points": strong_points,
-            "missing_points": missing_points
+            "missing_points": missing_points,
+            "unmatched_columns": unmatched_columns,
+            "applied_mapping": mapping,
         }
+    except HTTPException:
+        raise
     except Exception as e:
-        if isinstance(e, HTTPException):
-            raise e
-        raise HTTPException(status_code=500, detail=f"An unexpected error occurred while processing the file: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Unexpected error processing uploaded file: {str(e)}")
+
+
+def _build_record_payload(record: FinancialRecordCreate) -> Dict[str, Any]:
+    normalized_date = normalize_period_date(record.date)
+    if not normalized_date:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid date '{record.date}'. Expected formats like YYYY-MM, 'July 2025', or 'Nisan 2026'.",
+        )
+
+    profit = round(record.revenue - record.expenses, 2)
+    return {
+        "date": normalized_date,
+        "year": extract_year_from_period(normalized_date),
+        "revenue": float(record.revenue),
+        "expenses": float(record.expenses),
+        "profit": profit,
+        "rent_expense": float(record.rent_expense or 0.0),
+        "personnel_expense": float(record.personnel_expense or 0.0),
+        "marketing_expense": float(record.marketing_expense or 0.0),
+        "material_expense": float(record.material_expense or 0.0),
+        "other_expense": float(record.other_expense or 0.0),
+    }
+
 
 @router.post("/api/data/record")
 def create_financial_record_endpoint(record: FinancialRecordCreate, current_user: dict = Depends(get_current_user)):
+    data = _build_record_payload(record)
     conn = get_db_connection()
-    
-    year_match = re.search(r'\b(20\d{2})\b', record.date)
-    year_val = int(year_match.group(1)) if year_match else datetime.now().year
-    
-    profit = record.revenue - record.expenses
-    
-    rent = record.rent_expense
-    pers = record.personnel_expense
-    mark = record.marketing_expense
-    mat = record.material_expense
-    other = record.other_expense
-    
-    total_sub = rent + pers + mark + mat + other
-    if total_sub == 0 and record.expenses > 0:
-        rent = round(record.expenses * 0.15, 2)
-        pers = round(record.expenses * 0.30, 2)
-        mark = round(record.expenses * 0.10, 2)
-        mat = round(record.expenses * 0.35, 2)
-        other = max(0.0, round(record.expenses - (rent + pers + mark + mat), 2))
-        
-    data = {
-        "date": record.date,
-        "year": year_val,
-        "revenue": record.revenue,
-        "expenses": record.expenses,
-        "profit": profit,
-        "rent_expense": rent,
-        "personnel_expense": pers,
-        "marketing_expense": mark,
-        "material_expense": mat,
-        "other_expense": other
-    }
-    
     try:
-        insert_financial_record(current_user["id"], data, conn)
+        new_id = insert_financial_record(current_user["id"], data, conn)
+        invalidate_analysis_cache(current_user["id"], conn)
         conn.commit()
+        created = get_financial_record_by_id(current_user["id"], new_id, conn)
+    except HTTPException:
+        raise
     except Exception as e:
-        conn.close()
-        raise HTTPException(status_code=500, detail=f"Error occurred while adding record: {str(e)}")
+        conn.rollback()
+        raise HTTPException(status_code=500, detail=f"Error adding financial record: {str(e)}")
     finally:
         conn.close()
-        
-    return {"status": "success", "message": "Financial record added successfully.", "profit": profit}
+
+    return {
+        "status": "success",
+        "message": "Financial record added successfully.",
+        "id": new_id,
+        "profit": data["profit"],
+        "record": _serialize_record(created) if created else None,
+    }
+
+
+@router.put("/api/data/record/{record_id}")
+def update_financial_record_endpoint(
+    record_id: int,
+    record: FinancialRecordCreate,
+    current_user: dict = Depends(get_current_user),
+):
+    data = _build_record_payload(record)
+    conn = get_db_connection()
+    try:
+        existing = get_financial_record_by_id(current_user["id"], record_id, conn)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Record not found or you do not have permission to update it.")
+
+        update_financial_record(current_user["id"], record_id, data, conn)
+        invalidate_analysis_cache(current_user["id"], conn)
+        conn.commit()
+        updated = get_financial_record_by_id(current_user["id"], record_id, conn)
+    finally:
+        conn.close()
+
+    return {
+        "status": "success",
+        "message": "Financial record updated successfully.",
+        "record": _serialize_record(updated) if updated else None,
+    }
+
 
 @router.post("/api/data/product")
 def create_product_endpoint(product: ProductCreate, current_user: dict = Depends(get_current_user)):
-    conn = get_db_connection()
     data = {
         "name": product.name,
-        "revenue": product.revenue,
-        "units": product.units,
-        "cost_per_unit": product.cost_per_unit
+        "revenue": float(product.revenue),
+        "units": int(product.units),
+        "cost_per_unit": float(product.cost_per_unit) if product.cost_per_unit is not None else None,
     }
+    conn = get_db_connection()
     try:
-        insert_product(current_user["id"], data, conn)
+        new_id = insert_product(current_user["id"], data, conn)
+        invalidate_analysis_cache(current_user["id"], conn)
         conn.commit()
+        created = get_product_by_id(current_user["id"], new_id, conn)
     except Exception as e:
-        conn.close()
-        raise HTTPException(status_code=500, detail=f"Error occurred while adding product: {str(e)}")
+        conn.rollback()
+        raise HTTPException(status_code=500, detail=f"Error adding product: {str(e)}")
     finally:
         conn.close()
-    return {"status": "success", "message": "Product added successfully."}
+
+    return {
+        "status": "success",
+        "message": "Product added successfully.",
+        "id": new_id,
+        "product": _serialize_product(created) if created else None,
+    }
+
+
+@router.put("/api/data/product/{product_id}")
+def update_product_endpoint(
+    product_id: int,
+    product: ProductCreate,
+    current_user: dict = Depends(get_current_user),
+):
+    data = {
+        "name": product.name,
+        "revenue": float(product.revenue),
+        "units": int(product.units),
+        "cost_per_unit": float(product.cost_per_unit) if product.cost_per_unit is not None else None,
+    }
+    conn = get_db_connection()
+    try:
+        existing = get_product_by_id(current_user["id"], product_id, conn)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Product not found or you do not have permission to update it.")
+
+        update_product(current_user["id"], product_id, data, conn)
+        invalidate_analysis_cache(current_user["id"], conn)
+        conn.commit()
+        updated = get_product_by_id(current_user["id"], product_id, conn)
+    finally:
+        conn.close()
+
+    return {
+        "status": "success",
+        "message": "Product updated successfully.",
+        "product": _serialize_product(updated) if updated else None,
+    }
+
 
 @router.delete("/api/data/record/{record_id}")
 def delete_financial_record_endpoint(record_id: int, current_user: dict = Depends(get_current_user)):
@@ -325,13 +562,15 @@ def delete_financial_record_endpoint(record_id: int, current_user: dict = Depend
     try:
         record = get_financial_record_by_id(current_user["id"], record_id, conn)
         if not record:
-            raise HTTPException(status_code=404, detail="Record not found or you don't have permission to delete.")
-            
+            raise HTTPException(status_code=404, detail="Record not found or you do not have permission to delete it.")
+
         delete_financial_record(current_user["id"], record_id, conn)
+        invalidate_analysis_cache(current_user["id"], conn)
         conn.commit()
     finally:
         conn.close()
     return {"status": "success", "message": "Financial record deleted successfully."}
+
 
 @router.delete("/api/data/product/{product_id}")
 def delete_product_endpoint(product_id: int, current_user: dict = Depends(get_current_user)):
@@ -339,12 +578,11 @@ def delete_product_endpoint(product_id: int, current_user: dict = Depends(get_cu
     try:
         product = get_product_by_id(current_user["id"], product_id, conn)
         if not product:
-            raise HTTPException(status_code=404, detail="Product not found or you don't have permission to delete.")
-            
+            raise HTTPException(status_code=404, detail="Product not found or you do not have permission to delete it.")
+
         delete_product(current_user["id"], product_id, conn)
+        invalidate_analysis_cache(current_user["id"], conn)
         conn.commit()
     finally:
         conn.close()
     return {"status": "success", "message": "Product deleted successfully."}
-
-

@@ -34,11 +34,11 @@ def decode_access_token(token: str) -> Optional[dict]:
 def get_current_user(request: Request) -> dict:
     token = request.cookies.get("access_token")
     if not token:
-        raise HTTPException(status_code=401, detail="Geçersiz veya süresi dolmuş oturum anahtarı.")
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
     
     payload = decode_access_token(token)
     if not payload or "sub" not in payload:
-        raise HTTPException(status_code=401, detail="Geçersiz veya süresi dolmuş oturum anahtarı.")
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
     
     email = payload["sub"]
     conn = get_db_connection()
@@ -46,5 +46,11 @@ def get_current_user(request: Request) -> dict:
     conn.close()
     
     if not user:
-        raise HTTPException(status_code=401, detail="Kullanıcı bulunamadı.")
-    return dict(user)
+        raise HTTPException(status_code=401, detail="User not found.")
+    user_dict = dict(user)
+    user_dict.setdefault("currency", "USD")
+    if not user_dict.get("currency"):
+        user_dict["currency"] = "USD"
+    if user_dict.get("cash_balance") is None:
+        user_dict["cash_balance"] = 0.0
+    return user_dict

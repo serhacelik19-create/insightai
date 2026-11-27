@@ -38,7 +38,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             if len(login_rate_limit_store[client_ip]) >= 10:
                 return JSONResponse(
                     status_code=429,
-                    content={"detail": "Çok fazla giriş denemesi yapıldı. Lütfen bir dakika bekleyin."}
+                    content={"detail": "Too many login attempts. Please wait a minute before trying again."}
                 )
             login_rate_limit_store[client_ip].append(now)
         return await call_next(request)
