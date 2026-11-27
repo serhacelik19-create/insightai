@@ -1,95 +1,158 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Plus, Trash2, Utensils, Percent, DollarSign, AlertTriangle, Lock, CheckCircle, Loader2 } from 'lucide-react';
-import { motion } from 'framer-motion';
+import {
+  Plus,
+  Trash2,
+  Edit2,
+  Check,
+  X,
+  AlertTriangle,
+  Lock,
+  CheckCircle,
+  Loader2,
+  Search,
+  UtensilsCrossed,
+} from 'lucide-react';
 import { api } from '../services/api';
+import { formatCurrency, formatPercent, getCurrencySymbol } from '../utils/format';
 
-const formatCurrency = (value) => `$${Number(value || 0).toLocaleString('en-US')}`;
+const CATEGORIES = ['Main Course', 'Appetizer', 'Beverage', 'Dessert'];
+
+const EMPTY_MENU_FORM = {
+  item_name: '',
+  category: 'Main Course',
+  sale_price: '',
+  portion_cost: '',
+};
+
+function getFoodCostMetrics(portionCost, salePrice) {
+  const pCost = Number(portionCost) || 0;
+  const sPrice = Number(salePrice) || 0;
+  if (sPrice <= 0) {
+    return { percent: 0, grossMargin: 0, grossMarginPercent: 0, level: 'neutral', label: 'Invalid Price' };
+  }
+  const percent = (pCost / sPrice) * 100;
+  const grossMargin = sPrice - pCost;
+  const grossMarginPercent = (grossMargin / sPrice) * 100;
+
+  if (percent > 35) {
+    return { percent, grossMargin, grossMarginPercent, level: 'danger', label: 'Risk' };
+  }
+  if (percent >= 30) {
+    return { percent, grossMargin, grossMarginPercent, level: 'warning', label: 'Watch' };
+  }
+  return { percent, grossMargin, grossMarginPercent, level: 'success', label: 'Optimal' };
+}
 
 function MenuManager() {
-  const { businessType, fetchData, triggerAnalysis } = useOutletContext();
-  const onDataChange = async () => {
-    await fetchData();
-    triggerAnalysis(true);
-  };
+  const { businessType, currency = 'USD', fetchData, triggerAnalysis } = useOutletContext() || {};
+  const currencySymbol = getCurrencySymbol(currency);
+
   const [menuList, setMenuList] = useState([]);
   const [loading, setLoading] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  // Form State
-  const [form, setForm] = useState({
-    item_name: '',
-    category: 'Main Course',
-    sale_price: '',
-    portion_cost: ''
-  });
+  const [selectedCategory, setSelectedCategory] = useState('All');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [form, setForm] = useState(EMPTY_MENU_FORM);
+  const [editingId, setEditingId] = useState(null);
 
-  const categories = [
-    { value: 'Main Course', label: 'Main Course' },
-    { value: 'Appetizer', label: 'Appetizer' },
-    { value: 'Beverage', label: 'Beverage' },
-    { value: 'Dessert', label: 'Dessert' }
-  ];
-
-  const fetchMenu = async () => {
+  const fetchMenu = useCallback(async () => {
     if (businessType !== 'restaurant') return;
     setLoading(true);
     setError('');
     try {
       const data = await api.getMenu();
-      if (Array.isArray(data)) {
-        setMenuList(data);
-      } else if (data && Array.isArray(data.menu)) {
-        setMenuList(data.menu);
-      } else if (data && Array.isArray(data.data)) {
-        setMenuList(data.data);
-      } else {
-        setMenuList([]);
-      }
+      setMenuList(Array.isArray(data) ? data : (data?.menu || data?.data || []));
     } catch (err) {
-      console.error('Menu fetch error:', err);
-      setError(err.message || 'Error loading menu data.');
+      setError(err.message || 'Error loading menu items.');
     } finally {
       setLoading(false);
     }
-  };
+  }, [businessType]);
 
   useEffect(() => {
     fetchMenu();
-  }, [businessType]);
+  }, [fetchMenu]);
 
-  // Sector Check (Only active for Restaurant & Cafe)
+  const notifyParent = async () => {
+    await fetchMenu();
+    if (fetchData) await fetchData();
+    if (triggerAnalysis) triggerAnalysis(true);
+  };
+
+  const ledgerStats = useMemo(() => {
+    const count = menuList.length;
+    if (count === 0) {
+      return { count: 0, avgFoodCost: 0, avgMarginPercent: 0, riskyCount: 0 };
+    }
+    let sumFoodCost = 0;
+    let riskyCount = 0;
+    menuList.forEach((item) => {
+      const s = Number(item.sale_price) || 0;
+      const c = Number(item.portion_cost) || 0;
+      const fc = s > 0 ? (c / s) * 100 : 0;
+      sumFoodCost += fc;
+      if (fc > 35) riskyCount += 1;
+    });
+    const avgFoodCost = sumFoodCost / count;
+    return {
+      count,
+      avgFoodCost,
+      avgMarginPercent: 100 - avgFoodCost,
+      riskyCount,
+    };
+  }, [menuList]);
+
+  const filteredMenuList = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return menuList.filter((item) => {
+      const matchesCat = selectedCategory === 'All' || item.category === selectedCategory;
+      const matchesSearch =
+        !q ||
+        (item.item_name && item.item_name.toLowerCase().includes(q)) ||
+        (item.category && item.category.toLowerCase().includes(q));
+      return matchesCat && matchesSearch;
+    });
+  }, [menuList, selectedCategory, searchQuery]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = { All: menuList.length };
+    CATEGORIES.forEach((cat) => {
+      counts[cat] = menuList.filter((item) => item.category === cat).length;
+    });
+    return counts;
+  }, [menuList]);
+
   if (businessType !== 'restaurant') {
     return (
-      <div className="card glass-effect animate-fadeIn" style={{ maxWidth: '600px', margin: '2rem auto', textAlign: 'center', padding: '3rem 2rem', animation: 'scaleIn var(--transition-normal)' }}>
-        <div style={{ width: '80px', height: '80px', borderRadius: '50%', backgroundColor: 'var(--color-danger-light)', color: 'var(--color-danger)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.5rem auto' }}>
-          <Lock size={36} />
+      <div className="page-container">
+        <div className="card empty-state" style={{ maxWidth: '580px', margin: '3rem auto', textAlign: 'center', padding: '3rem 2rem' }}>
+          <div style={{ width: '56px', height: '56px', borderRadius: '50%', backgroundColor: 'var(--color-danger-light)', color: 'var(--color-danger)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.25rem auto' }}>
+            <Lock size={26} />
+          </div>
+          <h3 style={{ fontSize: '1.2rem', fontWeight: 700, marginBottom: '0.6rem' }}>
+            Menu &amp; Recipe Margin Ledger Locked
+          </h3>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', lineHeight: 1.6, margin: 0 }}>
+            This module is active for <strong>Restaurant &amp; Cafe</strong> businesses. Switch your business type in Settings to unlock menu engineering.
+          </p>
         </div>
-        <h3 style={{ fontSize: '1.25rem', fontWeight: 600, color: 'var(--text-main)', marginBottom: '0.75rem' }}>
-          Menu & Cost Analysis Locked
-        </h3>
-        <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', lineHeight: '1.6', marginBottom: '1.5rem' }}>
-          This panel is active only for <strong>Restaurant & Cafe</strong> businesses. 
-          To enable it, update your business type in Profile Settings.
-        </p>
       </div>
     );
   }
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setForm(prev => ({
-      ...prev,
-      [name]: value
-    }));
+    setForm((prev) => ({ ...prev, [name]: value }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!form.item_name || !form.sale_price || !form.portion_cost) {
-      setError('Please fill in all required fields.');
+    if (!form.item_name.trim() || form.sale_price === '' || form.portion_cost === '') {
+      setError('Please enter dish name, sale price, and portion cost.');
       return;
     }
 
@@ -101,325 +164,385 @@ function MenuManager() {
       item_name: form.item_name.trim(),
       category: form.category,
       sale_price: Number(form.sale_price),
-      portion_cost: Number(form.portion_cost)
+      portion_cost: Number(form.portion_cost),
     };
 
     try {
-      await api.createMenu(payload);
-      setSuccess('Menu item added successfully.');
-      setForm({
-        item_name: '',
-        category: 'Main Course',
-        sale_price: '',
-        portion_cost: ''
-      });
-      fetchMenu();
-      if (onDataChange) onDataChange();
-      setTimeout(() => setSuccess(''), 3000);
+      if (editingId) {
+        await api.updateMenu(editingId, payload);
+        setSuccess(`Updated "${payload.item_name}".`);
+        setEditingId(null);
+      } else {
+        await api.createMenu(payload);
+        setSuccess(`Added "${payload.item_name}" to menu ledger.`);
+      }
+      setForm(EMPTY_MENU_FORM);
+      await notifyParent();
+      setTimeout(() => setSuccess(''), 3500);
     } catch (err) {
-      console.error('Menu post error:', err);
-      setError(err.message || 'Error creating menu item.');
+      setError(err.message || 'Error saving menu item.');
     } finally {
       setSubmitLoading(false);
     }
   };
 
-  const handleDelete = async (id) => {
-    if (!window.confirm('Are you sure you want to delete this menu item?')) return;
+  const handleEdit = (item) => {
+    setEditingId(item.id);
+    setForm({
+      item_name: item.item_name || '',
+      category: item.category || 'Main Course',
+      sale_price: String(item.sale_price ?? ''),
+      portion_cost: String(item.portion_cost ?? ''),
+    });
+    setError('');
+    setSuccess('');
+  };
 
+  const handleCancelEdit = () => {
+    setEditingId(null);
+    setForm(EMPTY_MENU_FORM);
+    setError('');
+  };
+
+  const handleDelete = async (id, itemName) => {
+    if (!window.confirm(`Remove "${itemName || 'this item'}" from the menu ledger?`)) return;
     setError('');
     setSuccess('');
     try {
       await api.deleteMenu(id);
-      setSuccess('Menu item deleted successfully.');
-      fetchMenu();
-      if (onDataChange) onDataChange();
+      if (editingId === id) {
+        setEditingId(null);
+        setForm(EMPTY_MENU_FORM);
+      }
+      setSuccess('Menu item removed.');
+      await notifyParent();
       setTimeout(() => setSuccess(''), 3000);
     } catch (err) {
-      console.error('Menu delete error:', err);
       setError(err.message || 'Error deleting menu item.');
     }
   };
 
-  // Calculate food cost ratio and determine badge data
-  const getFoodCostMetrics = (portionCost, salePrice) => {
-    if (!salePrice || salePrice <= 0) return { percent: 0, badgeClass: 'success', text: 'Invalid Price', color: 'var(--color-success)' };
-    const percent = (portionCost / salePrice) * 100;
-    
-    if (percent > 35) {
-      return {
-        percent,
-        badgeClass: 'danger',
-        bg: 'var(--color-danger-light)',
-        color: 'var(--color-danger)',
-        text: 'High Cost'
-      };
-    } else if (percent >= 30 && percent <= 35) {
-      return {
-        percent,
-        badgeClass: 'warning',
-        bg: 'var(--color-warning-light)',
-        color: 'var(--color-warning)',
-        text: 'Medium Cost'
-      };
-    } else {
-      return {
-        percent,
-        badgeClass: 'success',
-        bg: 'var(--color-success-light)',
-        color: 'var(--color-success)',
-        text: 'Good Margin'
-      };
-    }
-  };
+  const previewSalePrice = Number(form.sale_price) || 0;
+  const previewPortionCost = Number(form.portion_cost) || 0;
+  const previewMetrics = getFoodCostMetrics(previewPortionCost, previewSalePrice);
 
   return (
-    <div className="menu-manager-container" style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%' }}>
-      {/* Top Cards / Summary Indicators */}
-      <div className="summary-widgets" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: '1rem' }}>
-        <div className="card glass-effect" style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '1.25rem' }}>
-          <div style={{ padding: '0.75rem', borderRadius: '50%', backgroundColor: 'var(--color-accent-light)', color: 'var(--color-accent)' }}>
-            <Utensils size={24} />
+    <div className="page-container" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', width: '100%' }}>
+      <div className="page-header">
+        <h1 className="page-title">Menu &amp; Recipe Margin Ledger</h1>
+        <p className="page-subtitle">
+          Track dish pricing, portion food cost ratios, and gross contribution per plate.
+        </p>
+      </div>
+
+      {/* KPI Summary Bar */}
+      <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
+        <div className="kpi-card card" style={{ padding: '1.1rem' }}>
+          <div className="kpi-header" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+            Portfolio Volume
           </div>
-          <div>
-            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Total Menu Items</div>
-            <div style={{ fontSize: '1.5rem', fontWeight: '700' }}>{menuList.length}</div>
+          <div className="kpi-value tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, marginTop: '0.35rem' }}>
+            {ledgerStats.count}
           </div>
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Active recipes</div>
         </div>
 
-        <div className="card glass-effect" style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '1.25rem' }}>
-          <div style={{ padding: '0.75rem', borderRadius: '50%', backgroundColor: 'var(--color-warning-light)', color: 'var(--color-warning)' }}>
-            <Percent size={24} />
+        <div className="kpi-card card" style={{ padding: '1.1rem' }}>
+          <div className="kpi-header" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+            Avg Food Cost %
           </div>
-          <div>
-            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Average Food Cost %</div>
-            <div style={{ fontSize: '1.5rem', fontWeight: '700', color: 'var(--color-warning)' }}>
-              {menuList.length > 0 
-                ? (menuList.reduce((sum, item) => sum + ((item.portion_cost / item.sale_price) * 100), 0) / menuList.length).toFixed(1) + ' %'
-                : '0.0 %'
-              }
-            </div>
+          <div
+            className="kpi-value tabular-nums"
+            style={{
+              fontSize: '1.5rem',
+              fontWeight: 800,
+              marginTop: '0.35rem',
+              color: ledgerStats.avgFoodCost > 35 ? 'var(--color-danger)' : ledgerStats.avgFoodCost >= 30 ? 'var(--color-warning)' : 'var(--color-success)',
+            }}
+          >
+            {formatPercent(ledgerStats.avgFoodCost)}
+          </div>
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Target &le; 30%</div>
+        </div>
+
+        <div className="kpi-card card" style={{ padding: '1.1rem' }}>
+          <div className="kpi-header" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+            Avg Gross Margin
+          </div>
+          <div className="kpi-value tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, marginTop: '0.35rem', color: 'var(--color-accent)' }}>
+            {formatPercent(ledgerStats.avgMarginPercent)}
+          </div>
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>Portfolio yield</div>
+        </div>
+
+        <div className="kpi-card card" style={{ padding: '1.1rem' }}>
+          <div className="kpi-header" style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+            Risk Watchlist
+          </div>
+          <div className="kpi-value tabular-nums" style={{ fontSize: '1.5rem', fontWeight: 800, marginTop: '0.35rem', color: ledgerStats.riskyCount > 0 ? 'var(--color-danger)' : 'var(--color-success)' }}>
+            {ledgerStats.riskyCount}
+          </div>
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+            {ledgerStats.riskyCount === 0 ? 'All dishes within threshold' : 'Dishes > 35% food cost'}
           </div>
         </div>
       </div>
 
-      {/* Ana Grid (Form ve Tablo) */}
-      <div className="content-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '1.5rem', alignItems: 'start' }}>
-        
-        {/* Add Menu Item Form */}
-        <div className="card" style={{ animation: 'fadeInUp var(--transition-normal)' }}>
-          <h3 className="widget-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.25rem' }}>
-            <Utensils size={20} className="text-accent" />
-            Add New Menu Item
-          </h3>
+      {/* Main Content Grid */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(300px, 360px) minmax(0, 1fr)', gap: '1.25rem', alignItems: 'start' }}>
+        <div className="card" style={{ padding: '1.25rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', paddingBottom: '0.75rem', borderBottom: '1px solid var(--border-color)' }}>
+            <div>
+              <h3 className="card-title" style={{ margin: 0 }}>
+                {editingId ? 'Edit Menu Item' : 'Record Menu Item'}
+              </h3>
+              <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)', margin: '0.2rem 0 0 0' }}>
+                Dish pricing &amp; portion cost
+              </p>
+            </div>
+            {editingId && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={handleCancelEdit}>
+                <X size={14} /> Cancel
+              </button>
+            )}
+          </div>
 
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
             <div className="form-group">
-              <label style={{ fontSize: '0.85rem', fontWeight: '500' }}>Item Name <span style={{ color: 'var(--color-danger)' }}>*</span></label>
-              <input 
-                type="text" 
-                name="item_name" 
-                className="text-input" 
-                placeholder="e.g. Kebab, Latte, Tiramisu"
-                value={form.item_name} 
+              <label className="form-label">Dish / Recipe Name *</label>
+              <input
+                type="text"
+                name="item_name"
+                className="text-input form-input"
+                placeholder="e.g. Ribeye Steak 300g"
+                value={form.item_name}
                 onChange={handleChange}
-                required 
+                required
               />
             </div>
 
             <div className="form-group">
-              <label style={{ fontSize: '0.85rem', fontWeight: '500' }}>Category <span style={{ color: 'var(--color-danger)' }}>*</span></label>
-              <select 
-                name="category" 
-                className="select-input" 
-                style={{ height: '42px' }}
-                value={form.category} 
-                onChange={handleChange}
-              >
-                {categories.map(cat => (
-                  <option key={cat.value} value={cat.value}>{cat.label}</option>
+              <label className="form-label">Category *</label>
+              <select name="category" className="select-input form-input" value={form.category} onChange={handleChange}>
+                {CATEGORIES.map((cat) => (
+                  <option key={cat} value={cat}>{cat}</option>
                 ))}
               </select>
             </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
               <div className="form-group">
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.85rem', fontWeight: '500' }}>
-                  Sale Price ($) <span style={{ color: 'var(--color-danger)' }}>*</span>
-                </label>
-                <input 
-                  type="number" 
-                  name="sale_price" 
-                  className="text-input" 
-                  placeholder="250"
+                <label className="form-label">Sale Price ({currencySymbol}) *</label>
+                <input
+                  type="number"
+                  name="sale_price"
+                  className="text-input form-input tabular-nums"
+                  placeholder="28.50"
                   min="0.01"
                   step="0.01"
-                  value={form.sale_price} 
+                  value={form.sale_price}
                   onChange={handleChange}
-                  required 
+                  required
                 />
               </div>
               <div className="form-group">
-                <label style={{ fontSize: '0.85rem', fontWeight: '500' }}>Portion Cost ($) <span style={{ color: 'var(--color-danger)' }}>*</span></label>
-                <input 
-                  type="number" 
-                  name="portion_cost" 
-                  className="text-input" 
-                  placeholder="75"
+                <label className="form-label">Portion Cost ({currencySymbol}) *</label>
+                <input
+                  type="number"
+                  name="portion_cost"
+                  className="text-input form-input tabular-nums"
+                  placeholder="7.20"
                   min="0"
                   step="0.01"
-                  value={form.portion_cost} 
+                  value={form.portion_cost}
                   onChange={handleChange}
-                  required 
+                  required
                 />
               </div>
             </div>
 
-            {/* Real-time Food Cost Display */}
-            {form.sale_price > 0 && form.portion_cost >= 0 && (
-              <div style={{ 
-                padding: '0.75rem', 
-                borderRadius: 'var(--border-radius-sm)', 
-                backgroundColor: 'var(--bg-secondary)',
-                borderLeft: '4px solid var(--color-accent)',
-                fontSize: '0.85rem'
-              }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                  <span>Estimated Food Cost Ratio:</span>
-                  <span style={{ fontWeight: '600' }}>
-                    {((form.portion_cost / form.sale_price) * 100).toFixed(1)} %
+            {previewSalePrice > 0 && (
+              <div
+                style={{
+                  backgroundColor: 'var(--bg-main)',
+                  border: '1px solid var(--border-color)',
+                  borderRadius: 'var(--border-radius-sm)',
+                  padding: '0.75rem',
+                  fontSize: '0.8rem',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '0.35rem' }}>
+                  <span style={{ color: 'var(--text-secondary)', fontWeight: 600 }}>Food Cost %</span>
+                  <span
+                    className="tabular-nums"
+                    style={{
+                      fontWeight: 700,
+                      color:
+                        previewMetrics.level === 'danger'
+                          ? 'var(--color-danger)'
+                          : previewMetrics.level === 'warning'
+                            ? 'var(--color-warning)'
+                            : 'var(--color-success)',
+                    }}
+                  >
+                    {formatPercent(previewMetrics.percent)}
+                  </span>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
+                  <span>Gross Profit / Portion</span>
+                  <span className="tabular-nums" style={{ fontWeight: 600, color: 'var(--text-main)' }}>
+                    {formatCurrency(previewMetrics.grossMargin, currency, { decimals: 2 })} ({formatPercent(previewMetrics.grossMarginPercent)})
                   </span>
                 </div>
               </div>
             )}
 
-            {/* Mesaj Bildirimleri */}
             {error && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem', borderRadius: 'var(--border-radius-sm)', backgroundColor: 'var(--color-danger-light)', color: 'var(--color-danger)', fontSize: '0.85rem' }}>
-                <AlertTriangle size={16} style={{ flexShrink: 0 }} />
-                <span>{error}</span>
+              <div className="alert alert-danger" style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <AlertTriangle size={15} /> <span>{error}</span>
               </div>
             )}
-
             {success && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem', borderRadius: 'var(--border-radius-sm)', backgroundColor: 'var(--color-success-light)', color: 'var(--color-success)', fontSize: '0.85rem' }}>
-                <CheckCircle size={16} style={{ flexShrink: 0 }} />
-                <span>{success}</span>
+              <div className="alert alert-success" style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                <CheckCircle size={15} /> <span>{success}</span>
               </div>
             )}
 
-            <button type="submit" className="btn btn-primary btn-lg" style={{ marginTop: '0.5rem', width: '100%' }} disabled={submitLoading}>
+            <button type="submit" className="btn btn-primary" disabled={submitLoading}>
               {submitLoading ? (
                 <>
-                  <Loader2 size={18} className="animate-spin" style={{ animation: 'spin 1s linear infinite' }} />
-                  Saving...
+                  <Loader2 size={15} /> Saving...
+                </>
+              ) : editingId ? (
+                <>
+                  <Check size={15} /> Save Changes
                 </>
               ) : (
                 <>
-                  <Plus size={18} />
-                  Add to Menu
+                  <Plus size={15} /> Add to Menu Ledger
                 </>
               )}
             </button>
           </form>
         </div>
 
-        {/* Menu Items List and Table */}
-        <div className="card" style={{ gridColumn: 'span 2', display: 'flex', flexDirection: 'column', gap: '1rem', minHeight: '380px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
-            <h3 className="widget-title" style={{ margin: 0 }}>Menu & Cost Analysis Table</h3>
-            <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Total: {menuList.length} Items</span>
+        <div className="card" style={{ padding: '1.25rem', minHeight: '420px', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+            <div>
+              <h3 className="card-title" style={{ margin: 0 }}>Menu Cost &amp; Margin Table</h3>
+              <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                Unit economics and food cost alerts across your menu
+              </span>
+            </div>
+            <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+              <Search size={14} style={{ position: 'absolute', left: '0.65rem', color: 'var(--text-muted)' }} />
+              <input
+                type="text"
+                placeholder="Filter recipes..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="form-input text-input"
+                style={{ paddingLeft: '1.9rem', width: '210px' }}
+              />
+            </div>
+          </div>
+
+          <div className="tab-bar" style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
+            {['All', ...CATEGORIES].map((cat) => (
+              <button
+                key={cat}
+                type="button"
+                className={`btn btn-sm ${selectedCategory === cat ? 'btn-primary' : 'btn-outline'}`}
+                onClick={() => setSelectedCategory(cat)}
+              >
+                {cat} <span className="tabular-nums" style={{ opacity: 0.8 }}>({categoryCounts[cat] || 0})</span>
+              </button>
+            ))}
           </div>
 
           {loading ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, gap: '0.5rem' }}>
-              <Loader2 size={36} style={{ color: 'var(--color-accent)', animation: 'spin 1s linear infinite' }} />
-              <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Loading menu list...</span>
-            </div>
-          ) : menuList.length === 0 ? (
-            /* Empty State */
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, padding: '3rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-              <div style={{ width: '64px', height: '64px', borderRadius: '50%', backgroundColor: 'var(--bg-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1rem' }}>
-                <Utensils size={32} style={{ color: 'var(--text-muted)' }} />
-              </div>
-              <h4 style={{ color: 'var(--text-main)', marginBottom: '0.5rem', fontWeight: 600 }}>No Registered Menu Items</h4>
-              <p style={{ fontSize: '0.85rem', maxWidth: '380px', margin: '0 auto 1.5rem auto' }}>
-                Start analyzing your food cost ratios by adding your dishes, selling prices, and portion costs.
+            <div className="skeleton" style={{ height: '240px', width: '100%' }} />
+          ) : filteredMenuList.length === 0 ? (
+            <div className="empty-state" style={{ padding: '3rem 1rem' }}>
+              <UtensilsCrossed size={28} style={{ color: 'var(--text-muted)', marginBottom: '0.6rem' }} />
+              <h4 style={{ margin: '0 0 0.25rem 0' }}>
+                {menuList.length === 0 ? 'No Menu Items Recorded' : 'No Matching Recipes'}
+              </h4>
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', margin: 0 }}>
+                {menuList.length === 0
+                  ? 'Add menu items on the left to track food cost and dish profitability.'
+                  : 'Adjust your category or search query.'}
               </p>
             </div>
           ) : (
-            /* Menu Table */
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.9rem' }}>
+            <div className="table-wrapper" style={{ overflowX: 'auto' }}>
+              <table className="data-table" style={{ width: '100%' }}>
                 <thead>
-                  <tr style={{ borderBottom: '2px solid var(--border-color)', color: 'var(--text-muted)' }}>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600' }}>Item Name</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600' }}>Category</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'right' }}>Sale Price</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'right' }}>Portion Cost</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'right' }}>Food Cost %</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'center' }}>Action</th>
+                  <tr>
+                    <th>Item &amp; Category</th>
+                    <th style={{ textAlign: 'right' }}>Sale Price</th>
+                    <th style={{ textAlign: 'right' }}>Portion Cost</th>
+                    <th style={{ textAlign: 'right' }}>Gross Margin</th>
+                    <th style={{ textAlign: 'right' }}>Food Cost %</th>
+                    <th style={{ textAlign: 'center' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {menuList.map((item) => {
-                    const metrics = getFoodCostMetrics(item.portion_cost, item.sale_price);
+                  {filteredMenuList.map((item) => {
+                    const m = getFoodCostMetrics(item.portion_cost, item.sale_price);
+                    const badgeClass =
+                      m.level === 'danger'
+                        ? 'badge-danger'
+                        : m.level === 'warning'
+                          ? 'badge-warning'
+                          : 'badge-success';
+
                     return (
-                      <tr 
-                        key={item.id} 
-                        style={{ borderBottom: '1px solid var(--border-light)', transition: 'background-color var(--transition-fast)' }}
-                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--bg-secondary)'}
-                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-                      >
-                        <td style={{ padding: '0.85rem 0.5rem', fontWeight: '500', color: 'var(--text-main)' }}>
-                          {item.item_name}
+                      <tr key={item.id}>
+                        <td>
+                          <div style={{ fontWeight: 600, color: 'var(--text-main)' }}>{item.item_name}</div>
+                          <div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>{item.category}</div>
                         </td>
-                        <td style={{ padding: '0.85rem 0.5rem' }}>
-                          <span style={{ 
-                            display: 'inline-block',
-                            padding: '0.2rem 0.5rem', 
-                            borderRadius: '4px', 
-                            fontSize: '0.75rem', 
-                            fontWeight: '500',
-                            backgroundColor: 'var(--bg-secondary)', 
-                            color: 'var(--text-secondary)',
-                            border: '1px solid var(--border-color)'
-                          }}>
-                            {item.category}
-                          </span>
+                        <td className="tabular-nums" style={{ textAlign: 'right' }}>
+                          {formatCurrency(item.sale_price, currency, { decimals: 2 })}
                         </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'right', fontWeight: '500' }}>
-                          {formatCurrency(item.sale_price)}
+                        <td className="tabular-nums" style={{ textAlign: 'right', color: 'var(--text-secondary)' }}>
+                          {formatCurrency(item.portion_cost, currency, { decimals: 2 })}
                         </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'right' }}>
-                          {formatCurrency(item.portion_cost)}
-                        </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'right' }}>
-                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '0.15rem' }}>
-                            <span style={{ fontWeight: '700', color: metrics.color }}>
-                              {metrics.percent.toFixed(1)} %
-                            </span>
-                            <span style={{ 
-                              fontSize: '0.7rem', 
-                              fontWeight: '600', 
-                              padding: '0.1rem 0.35rem', 
-                              borderRadius: '4px', 
-                              backgroundColor: metrics.bg, 
-                              color: metrics.color 
-                            }}>
-                              {metrics.text}
-                            </span>
+                        <td className="tabular-nums" style={{ textAlign: 'right' }}>
+                          <div style={{ fontWeight: 600 }}>
+                            {formatCurrency(m.grossMargin, currency, { decimals: 2 })}
+                          </div>
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>
+                            {formatPercent(m.grossMarginPercent)}
                           </div>
                         </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'center' }}>
-                          <button 
-                            onClick={() => handleDelete(item.id)}
-                            className="close-chat-btn"
-                            title="Delete Item"
-                            style={{ color: 'var(--color-danger)', display: 'inline-flex', padding: '0.35rem' }}
-                          >
-                            <Trash2 size={16} />
-                          </button>
+                        <td className="tabular-nums" style={{ textAlign: 'right' }}>
+                          <span className={`badge ${badgeClass}`}>
+                            {formatPercent(m.percent)} • {m.label}
+                          </span>
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => handleEdit(item)}
+                              title={`Edit ${item.item_name}`}
+                              style={{ padding: '0.3rem 0.45rem' }}
+                            >
+                              <Edit2 size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => handleDelete(item.id, item.item_name)}
+                              title={`Delete ${item.item_name}`}
+                              style={{ padding: '0.3rem 0.45rem' }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -430,14 +553,6 @@ function MenuManager() {
           )}
         </div>
       </div>
-      
-      {/* Inline style for CSS spin animation */}
-      <style>{`
-        @keyframes spin {
-          0% { transform: rotate(0deg); }
-          100% { transform: rotate(360deg); }
-        }
-      `}</style>
     </div>
   );
 }
