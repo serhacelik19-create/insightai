@@ -1,136 +1,228 @@
 import React, { useState, useEffect } from 'react';
-import { ResponsiveContainer, RadarChart, PolarGrid, PolarAngleAxis, Radar } from 'recharts';
+import { ResponsiveContainer, RadarChart, PolarGrid, PolarAngleAxis, Radar, Tooltip } from 'recharts';
+import { ShieldCheck, AlertTriangle, CheckCircle2 } from 'lucide-react';
+import { api } from '../services/api';
 
-function HealthScore({ financialRecords, topProducts }) {
-  const [healthData, setHealthData] = useState(null);
-  const [loading, setLoading] = useState(false);
+function HealthScore({ financialRecords, topProducts, healthData: propHealthData }) {
+  const [internalHealthData, setInternalHealthData] = useState(null);
 
   useEffect(() => {
-    const userToken = localStorage.getItem('token');
-    const API_BASE = import.meta.env.VITE_API_BASE || 'http://localhost:8000';
-    if (!userToken) return;
+    if (propHealthData) return;
 
-    setLoading(true);
-    fetch(`${API_BASE}/api/health`, {
-      headers: {
-        'Authorization': `Bearer ${userToken}`
-      }
-    })
-      .then(res => {
-        if (res.ok) return res.json();
-        throw new Error('API error');
+    let isMounted = true;
+    api.getHealthScore()
+      .then((data) => {
+        if (isMounted) setInternalHealthData(data);
       })
-      .then(data => {
-        setHealthData(data);
-      })
-      .catch(err => {
-        console.warn('Health fetch error:', err);
-      })
-      .finally(() => {
-        setLoading(false);
+      .catch((err) => {
+        console.warn('Health score fetch failed, using record-derived metrics:', err);
       });
-  }, []);
 
-  const hasData = financialRecords && financialRecords.length > 0;
+    return () => {
+      isMounted = false;
+    };
+  }, [propHealthData, financialRecords, topProducts]);
 
-  if (!hasData) {
+  const hasData = Array.isArray(financialRecords) && financialRecords.length > 0;
+  const activeData = propHealthData || internalHealthData;
+
+  if (!hasData && !activeData) {
     return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '220px', color: 'var(--text-secondary)' }}>
-        No data found for health score analysis.
+      <div className="empty-state" style={{ height: '170px', padding: '1rem' }}>
+        <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem', margin: 0 }}>
+          No health score data available yet.
+        </p>
       </div>
     );
   }
 
-  if (loading) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '220px', color: 'var(--text-secondary)' }}>
-        Loading health score...
-      </div>
-    );
-  }
+  // Honest local derivation from actual records when backend breakdown isn't present
+  const latestMonth = hasData ? financialRecords[financialRecords.length - 1] : null;
+  const prevMonth = hasData && financialRecords.length > 1 ? financialRecords[financialRecords.length - 2] : null;
 
-  if (!healthData) {
-    return (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '220px', color: 'var(--text-secondary)', textAlign: 'center', padding: '1rem' }}>
-        No health score data available.
-      </div>
-    );
-  }
+  let localProfitability = 0;
+  let localGrowth = 50;
+  let localCostControl = 50;
+  let localDiversity = 25;
+  let localStability = 50;
 
-  // Helper to extract metric from radar_metrics or direct fields
-  const getMetric = (subjEng, subjTr, defaultVal) => {
-    if (healthData.radar_metrics && Array.isArray(healthData.radar_metrics)) {
-      const found = healthData.radar_metrics.find(m => m.subject === subjEng || m.subject === subjTr);
-      if (found && found.A !== undefined) return found.A;
+  if (latestMonth) {
+    const rev = Number(latestMonth.revenue) || 0;
+    const exp = Number(latestMonth.expenses) || 0;
+    const prof = latestMonth.profit !== undefined ? Number(latestMonth.profit) : (rev - exp);
+
+    const marginRatio = rev > 0 ? (prof / rev) : 0;
+    localProfitability = Math.round(Math.min(100, Math.max(0, (marginRatio / 0.30) * 100)));
+
+    if (prevMonth && Number(prevMonth.revenue) > 0) {
+      const revChange = (rev - Number(prevMonth.revenue)) / Number(prevMonth.revenue);
+      localGrowth = Math.round(Math.min(100, Math.max(0, 50 + revChange * 250)));
     }
-    const key = subjEng.toLowerCase().replace(' ', '');
-    if (healthData[key] !== undefined) return healthData[key];
-    const keyCamel = subjEng.charAt(0).toLowerCase() + subjEng.slice(1).replace(' ', '');
-    if (healthData[keyCamel] !== undefined) return healthData[keyCamel];
+
+    const expenseRatio = rev > 0 ? (exp / rev) : 1;
+    localCostControl = Math.round(Math.min(100, Math.max(0, 100 - (expenseRatio - 0.5) * 200)));
+
+    const prodCount = Array.isArray(topProducts) ? topProducts.length : 0;
+    localDiversity = prodCount >= 4 ? 100 : prodCount === 3 ? 85 : prodCount === 2 ? 65 : prodCount === 1 ? 40 : 20;
+
+    const profitableCount = financialRecords.filter((r) => {
+      const rRev = Number(r.revenue) || 0;
+      const rExp = Number(r.expenses) || 0;
+      const rProf = r.profit !== undefined ? Number(r.profit) : (rRev - rExp);
+      return rProf >= 0;
+    }).length;
+    localStability = Math.round((profitableCount / financialRecords.length) * 100);
+  }
+
+  const getMetric = (subjEng, defaultVal) => {
+    if (activeData?.radar_metrics && Array.isArray(activeData.radar_metrics)) {
+      const found = activeData.radar_metrics.find(
+        (m) => m.subject?.toLowerCase() === subjEng.toLowerCase()
+      );
+      if (found && found.A !== undefined) return Math.round(Number(found.A));
+    }
+    const key = subjEng.toLowerCase().replace(/\s+/g, '');
+    if (activeData?.[key] !== undefined) return Math.round(Number(activeData[key]));
+    const keyCamel = subjEng.charAt(0).toLowerCase() + subjEng.slice(1).replace(/\s+/g, '');
+    if (activeData?.[keyCamel] !== undefined) return Math.round(Number(activeData[keyCamel]));
     return defaultVal;
   };
 
-  const profitability = Math.round(getMetric('Profitability', 'Kârlılık', 50));
-  const growth = Math.round(getMetric('Growth', 'Büyüme', 50));
-  const costControl = Math.round(getMetric('Cost Control', 'Maliyet Kontrolü', 50));
-  const productDiversity = Math.round(getMetric('Product Diversity', 'Ürün Çeşitliliği', 50));
-  const stability = Math.round(getMetric('Stability', 'Stabilite', 50));
+  const profitability = getMetric('Profitability', localProfitability);
+  const growth = getMetric('Growth', localGrowth);
+  const costControl = getMetric('Cost Control', localCostControl);
+  const productDiversity = getMetric('Product Diversity', localDiversity);
+  const stability = getMetric('Stability', localStability);
 
-  const overallScore = healthData.overallScore !== undefined 
-    ? healthData.overallScore 
-    : (healthData.overall_score !== undefined 
-       ? healthData.overall_score 
-       : (healthData.cash_flow_score !== undefined 
-          ? healthData.cash_flow_score 
-          : 50));
+  const localOverall = Math.round(
+    (profitability + growth + costControl + productDiversity + stability) / 5
+  );
+
+  const overallScore = Math.min(
+    100,
+    Math.max(
+      0,
+      Math.round(
+        Number(
+          activeData?.cash_flow_score ??
+          activeData?.overallScore ??
+          activeData?.overall_score ??
+          localOverall
+        ) || 0
+      )
+    )
+  );
 
   const data = [
     { subject: 'Profitability', A: profitability, fullMark: 100 },
     { subject: 'Growth', A: growth, fullMark: 100 },
     { subject: 'Cost Control', A: costControl, fullMark: 100 },
-    { subject: 'Product Diversity', A: productDiversity, fullMark: 100 },
-    { subject: 'Stability', A: stability, fullMark: 100 }
+    { subject: 'Diversity', A: productDiversity, fullMark: 100 },
+    { subject: 'Stability', A: stability, fullMark: 100 },
   ];
 
-  let statusText = 'Excellent';
-  let descText = 'Your business\'s financial structure is highly balanced and has ideal conditions for sustainable growth.';
-  let scoreColor = '#10B981';
+  let statusText = 'Strong';
+  let descText = 'Financial structure is balanced with solid conditions for sustainable growth.';
+  let scoreColor = 'var(--color-success)';
+  let badgeClass = 'badge-success';
+  let StatusIcon = CheckCircle2;
 
-  if (overallScore >= 50 && overallScore < 80) {
-    statusText = 'Good';
-    descText = 'Your business is generally healthy, but there are areas to optimize the profitability margin and cost control.';
-    scoreColor = '#F59E0B';
+  if (overallScore >= 50 && overallScore < 75) {
+    statusText = 'Balanced';
+    descText = 'Operational baseline is steady. Margins and unit costs have room for optimization.';
+    scoreColor = 'var(--color-warning)';
+    badgeClass = 'badge-warning';
+    StatusIcon = ShieldCheck;
   } else if (overallScore < 50) {
-    statusText = 'Needs Improvement';
-    descText = 'Risks were detected in some critical financial metrics. You should review costs urgently and take growth-oriented steps.';
-    scoreColor = '#EF4444';
+    statusText = 'At Risk';
+    descText = 'Pressure detected in core cost and margin metrics. Immediate cost review advised.';
+    scoreColor = 'var(--color-danger)';
+    badgeClass = 'badge-danger';
+    StatusIcon = AlertTriangle;
   }
 
-  // Override text if backend status is present
-  if (healthData && healthData.cash_flow_status) {
-    statusText = healthData.cash_flow_status;
+  if (activeData?.cash_flow_status) {
+    statusText = activeData.cash_flow_status;
   }
-  if (healthData && healthData.cash_flow_comment) {
-    descText = healthData.cash_flow_comment;
+  if (activeData?.cash_flow_comment) {
+    descText = activeData.cash_flow_comment;
   }
 
   return (
-    <div className="health-score-container" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', width: '100%', gap: '0.75rem' }}>
-      <div style={{ width: '100%', height: '170px' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', gap: '0.5rem' }}>
+      <div style={{ width: '100%', height: '165px' }}>
         <ResponsiveContainer width="100%" height="100%">
-          <RadarChart cx="50%" cy="50%" radius="70%" data={data}>
-            <PolarGrid stroke="var(--border-color)" />
-            <PolarAngleAxis dataKey="subject" stroke="var(--text-secondary)" fontSize={10} />
-            <Radar name="Business Health" dataKey="A" stroke="var(--color-primary)" fill="var(--color-primary)" fillOpacity={0.25} />
+          <RadarChart cx="50%" cy="50%" radius="68%" data={data}>
+            <PolarGrid stroke="var(--border-color)" strokeDasharray="2 3" strokeWidth={1} />
+            <PolarAngleAxis
+              dataKey="subject"
+              stroke="var(--text-muted)"
+              tickLine={false}
+              tick={{ fill: 'var(--text-secondary)', fontSize: 10, fontWeight: 500 }}
+            />
+            <Tooltip
+              formatter={(val) => [`${val}/100`, 'Score']}
+              contentStyle={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--border-color)',
+                borderRadius: '6px',
+                fontSize: '0.78rem',
+              }}
+            />
+            <Radar
+              name="Health Score"
+              dataKey="A"
+              stroke="var(--color-accent)"
+              strokeWidth={1.75}
+              fill="var(--color-accent)"
+              fillOpacity={0.16}
+              dot={{ r: 2.5, fill: 'var(--color-accent)', strokeWidth: 0 }}
+            />
           </RadarChart>
         </ResponsiveContainer>
       </div>
 
-      <div style={{ textAlign: 'center', marginTop: '0.25rem' }}>
-        <div style={{ fontSize: '1.5rem', fontWeight: 800, color: scoreColor }}>
-          {overallScore} <span style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-secondary)' }}>/ 100 ({statusText})</span>
+      <div style={{ textAlign: 'center', marginTop: '0.15rem' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}>
+          <span
+            className="tabular-nums"
+            style={{
+              fontSize: '1.6rem',
+              fontWeight: 800,
+              color: 'var(--text-main)',
+              letterSpacing: '-0.03em',
+            }}
+          >
+            {overallScore}
+          </span>
+          <span className="tabular-nums" style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
+            / 100
+          </span>
+          <span
+            className={`badge ${badgeClass}`}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.25rem',
+              color: scoreColor,
+              textTransform: 'uppercase',
+              fontSize: '0.68rem',
+            }}
+          >
+            <StatusIcon size={11} strokeWidth={2.5} />
+            {statusText}
+          </span>
         </div>
-        <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0 0', lineHeight: 1.4, maxWidth: '280px' }}>
+
+        <p
+          style={{
+            fontSize: '0.78rem',
+            color: 'var(--text-secondary)',
+            margin: '0.4rem 0 0 0',
+            lineHeight: 1.45,
+            maxWidth: '290px',
+          }}
+        >
           {descText}
         </p>
       </div>

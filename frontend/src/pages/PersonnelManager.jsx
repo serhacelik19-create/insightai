@@ -1,82 +1,157 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useOutletContext } from 'react-router-dom';
-import { Plus, Trash2, Users, Clock, DollarSign, UserCheck, AlertCircle, Loader2 } from 'lucide-react';
-import { motion } from 'framer-motion';
+import {
+  Plus,
+  Trash2,
+  Edit2,
+  Check,
+  X,
+  Users,
+  Clock,
+  DollarSign,
+  UserCheck,
+  AlertCircle,
+  Loader2,
+  ShieldAlert,
+  Calculator,
+  RefreshCw,
+} from 'lucide-react';
 import { api } from '../services/api';
+import { formatCurrency, formatPeriod, getCurrencySymbol } from '../utils/format';
 
-const formatCurrency = (value) => `$${Number(value || 0).toLocaleString('en-US')}`;
+const ROLES = [
+  'Manager',
+  'Chef',
+  'Waiter',
+  'Courier',
+  'Dishwasher',
+  'Cashier',
+  'Barista',
+  'Sales Associate',
+  'Operations',
+  'Other',
+];
+
+const EMPTY_FORM = {
+  name: '',
+  surname: '',
+  role: 'Waiter',
+  monthly_salary: '',
+  overtime_rate: '',
+  overtime_hours: '',
+};
+
+const formatHours = (value) => {
+  const num = Number(value || 0);
+  return num % 1 === 0 ? `${num}` : num.toFixed(1);
+};
+
+const getOvertimeRisk = (salary, overtimeExpense, hours) => {
+  const baseSalary = Number(salary || 0);
+  const expense = Number(overtimeExpense || 0);
+  const hrs = Number(hours || 0);
+
+  if (hrs <= 0 || expense <= 0) {
+    return {
+      level: 'none',
+      label: 'On Budget',
+      description: '0h Overtime',
+      ratio: '0',
+      badgeClass: 'badge-neutral',
+      rowBorder: 'transparent',
+    };
+  }
+
+  const ratio = baseSalary > 0 ? (expense / baseSalary) * 100 : 100;
+  if (hrs >= 15 || ratio >= 20) {
+    return {
+      level: 'critical',
+      label: 'High Risk',
+      description: `+${ratio.toFixed(0)}% payroll burden`,
+      ratio: ratio.toFixed(0),
+      badgeClass: 'badge-danger',
+      rowBorder: 'var(--color-danger)',
+    };
+  }
+
+  return {
+    level: 'moderate',
+    label: 'OT Watch',
+    description: `+${ratio.toFixed(0)}% base liability`,
+    ratio: ratio.toFixed(0),
+    badgeClass: 'badge-warning',
+    rowBorder: 'var(--color-warning)',
+  };
+};
 
 function PersonnelManager() {
-  const { fetchData, triggerAnalysis } = useOutletContext();
-  const onDataChange = async () => {
-    await fetchData();
-    triggerAnalysis(true);
-  };
+  const { currency = 'USD', financialRecords = [], fetchData, triggerAnalysis } = useOutletContext() || {};
+  const currencySymbol = getCurrencySymbol(currency);
+
   const [personnelList, setPersonnelList] = useState([]);
+  const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [submitLoading, setSubmitLoading] = useState(false);
+  const [syncLoading, setSyncLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  // Form State
-  const [form, setForm] = useState({
-    name: '',
-    surname: '',
-    role: 'Waiter',
-    monthly_salary: '',
-    overtime_rate: '',
-    overtime_hours: ''
-  });
+  const [form, setForm] = useState(EMPTY_FORM);
+  const [editingId, setEditingId] = useState(null);
 
-  const roles = [
-    { value: 'Manager', label: 'Manager' },
-    { value: 'Chef', label: 'Chef' },
-    { value: 'Waiter', label: 'Waiter' },
-    { value: 'Courier', label: 'Courier' },
-    { value: 'Dishwasher', label: 'Dishwasher' },
-    { value: 'Cashier', label: 'Cashier' },
-    { value: 'Barista', label: 'Barista' },
-    { value: 'Other', label: 'Other' }
-  ];
+  const defaultSyncDate =
+    financialRecords.length > 0
+      ? financialRecords[financialRecords.length - 1].date
+      : new Date().toISOString().slice(0, 7);
+  const [syncDate, setSyncDate] = useState(defaultSyncDate);
 
-  const fetchPersonnel = async () => {
+  const loadPersonnel = useCallback(async () => {
     setLoading(true);
     setError('');
     try {
-      const data = await api.getPersonnel();
-      if (Array.isArray(data)) {
-        setPersonnelList(data);
-      } else if (data && Array.isArray(data.personnel)) {
-        setPersonnelList(data.personnel);
-      } else if (data && Array.isArray(data.data)) {
-        setPersonnelList(data.data);
+      const [listRes, summaryRes] = await Promise.allSettled([
+        api.getPersonnel(),
+        api.getPersonnelSummary(),
+      ]);
+
+      if (listRes.status === 'fulfilled') {
+        const data = listRes.value;
+        setPersonnelList(
+          Array.isArray(data) ? data : (data?.personnel || data?.data || [])
+        );
       } else {
-        setPersonnelList([]);
+        throw listRes.reason;
+      }
+
+      if (summaryRes.status === 'fulfilled' && summaryRes.value) {
+        setSummary(summaryRes.value);
       }
     } catch (err) {
-      console.error('Personnel fetch error:', err);
       setError(err.message || 'Error loading personnel data.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
-    fetchPersonnel();
-  }, []);
+    loadPersonnel();
+  }, [loadPersonnel]);
+
+  const notifyGlobalRefresh = async () => {
+    await loadPersonnel();
+    if (fetchData) await fetchData();
+    if (triggerAnalysis) triggerAnalysis(true);
+  };
 
   const handleChange = (e) => {
     const { name, value } = e.target;
-    setForm(prev => ({
-      ...prev,
-      [name]: value
-    }));
+    setForm((prev) => ({ ...prev, [name]: value }));
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!form.name || !form.surname || !form.monthly_salary) {
-      setError('Please fill in required fields (Name, Surname, Monthly Salary).');
+    if (!form.name.trim() || !form.surname.trim() || form.monthly_salary === '') {
+      setError('Please fill in First Name, Last Name, and Monthly Base Salary.');
       return;
     }
 
@@ -90,326 +165,464 @@ function PersonnelManager() {
       role: form.role,
       monthly_salary: Number(form.monthly_salary),
       overtime_rate: Number(form.overtime_rate || 0),
-      overtime_hours: Number(form.overtime_hours || 0)
+      overtime_hours: Number(form.overtime_hours || 0),
     };
 
     try {
-      await api.createPersonnel(payload);
-      setSuccess('Personnel added successfully.');
-      setForm({
-        name: '',
-        surname: '',
-        role: 'Waiter',
-        monthly_salary: '',
-        overtime_rate: '',
-        overtime_hours: ''
-      });
-      fetchPersonnel();
-      if (onDataChange) onDataChange();
-      setTimeout(() => setSuccess(''), 3000);
+      if (editingId) {
+        await api.updatePersonnel(editingId, payload);
+        setSuccess(`Updated ${payload.name} ${payload.surname}.`);
+        setEditingId(null);
+      } else {
+        await api.createPersonnel(payload);
+        setSuccess(`Added ${payload.name} ${payload.surname} to payroll.`);
+      }
+      setForm(EMPTY_FORM);
+      await notifyGlobalRefresh();
+      setTimeout(() => setSuccess(''), 3500);
     } catch (err) {
-      console.error('Personnel post error:', err);
-      setError(err.message || 'Error creating personnel record.');
+      setError(err.message || 'Error saving personnel record.');
     } finally {
       setSubmitLoading(false);
     }
   };
 
+  const handleEdit = (person) => {
+    setEditingId(person.id);
+    setForm({
+      name: person.name || '',
+      surname: person.surname || '',
+      role: person.role || 'Other',
+      monthly_salary: String(person.monthly_salary ?? ''),
+      overtime_rate: person.overtime_rate ? String(person.overtime_rate) : '',
+      overtime_hours: person.overtime_hours ? String(person.overtime_hours) : '',
+    });
+    setError('');
+    setSuccess('');
+  };
+
+  const handleCancelEdit = () => {
+    setEditingId(null);
+    setForm(EMPTY_FORM);
+    setError('');
+  };
+
   const handleDelete = async (id) => {
-    if (!window.confirm('Are you sure you want to delete this personnel member?')) return;
+    if (!window.confirm('Remove this employee from the payroll ledger?')) return;
 
     setError('');
     setSuccess('');
     try {
       await api.deletePersonnel(id);
-      setSuccess('Personnel deleted successfully.');
-      fetchPersonnel();
-      if (onDataChange) onDataChange();
+      if (editingId === id) {
+        setEditingId(null);
+        setForm(EMPTY_FORM);
+      }
+      setSuccess('Personnel record deleted.');
+      await notifyGlobalRefresh();
       setTimeout(() => setSuccess(''), 3000);
     } catch (err) {
-      console.error('Personnel delete error:', err);
       setError(err.message || 'Error deleting personnel record.');
     }
   };
 
-  const calculateOvertimeExpense = (rate, hours) => {
-    return Number(rate || 0) * Number(hours || 0);
+  const handleSyncPayroll = async () => {
+    if (!syncDate) {
+      setError('Select a target period (YYYY-MM) to sync payroll.');
+      return;
+    }
+    setSyncLoading(true);
+    setError('');
+    setSuccess('');
+    try {
+      await api.syncPersonnelToMonth(syncDate);
+      setSuccess(`Synced monthly payroll to ${formatPeriod(syncDate, 'short')} financial record.`);
+      if (fetchData) await fetchData();
+      if (triggerAnalysis) triggerAnalysis(true);
+      setTimeout(() => setSuccess(''), 4000);
+    } catch (err) {
+      setError(err.message || 'Failed to sync payroll to the selected period.');
+    } finally {
+      setSyncLoading(false);
+    }
   };
 
-  const totalMonthlySalary = personnelList.reduce((sum, p) => {
-    return sum + Number(p.monthly_salary || 0);
-  }, 0);
+  const getOvertimeExpense = (p) =>
+    p.overtime_expense !== undefined && p.overtime_expense !== null
+      ? Number(p.overtime_expense)
+      : Number(p.overtime_rate || 0) * Number(p.overtime_hours || 0);
 
-  const totalOvertimeCost = personnelList.reduce((sum, p) => {
-    return sum + calculateOvertimeExpense(p.overtime_rate, p.overtime_hours);
-  }, 0);
+  const headcount = summary?.headcount ?? personnelList.length;
+  const totalMonthlySalary =
+    summary?.total_base_salary ??
+    personnelList.reduce((sum, p) => sum + Number(p.monthly_salary || 0), 0);
+  const totalOvertimeCost =
+    summary?.total_overtime_expense ??
+    personnelList.reduce((sum, p) => sum + getOvertimeExpense(p), 0);
+  const totalMonthlyPayroll =
+    summary?.total_monthly_payroll ?? (totalMonthlySalary + totalOvertimeCost);
+
+  const totalOvertimeHours = personnelList.reduce((sum, p) => sum + Number(p.overtime_hours || 0), 0);
+  const highRiskCount = personnelList.filter((p) => {
+    const exp = getOvertimeExpense(p);
+    const salary = Number(p.monthly_salary || 0);
+    const hrs = Number(p.overtime_hours || 0);
+    const ratio = salary > 0 ? (exp / salary) * 100 : 0;
+    return hrs >= 15 || ratio >= 20;
+  }).length;
+
+  const formBaseSalary = Number(form.monthly_salary || 0);
+  const formOvertimeExpense = Number(form.overtime_rate || 0) * Number(form.overtime_hours || 0);
+  const formTotalCost = formBaseSalary + formOvertimeExpense;
 
   return (
-    <div className="personnel-manager-container" style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem', width: '100%' }}>
-      {/* Top Cards / Summary Indicators */}
-      <div className="summary-widgets" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1rem' }}>
-        <div className="card glass-effect" style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '1.25rem' }}>
-          <div style={{ padding: '0.75rem', borderRadius: '50%', backgroundColor: 'var(--color-accent-light)', color: 'var(--color-accent)' }}>
-            <Users size={24} />
+    <div className="page-container" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', width: '100%' }}>
+      {/* Header + Explicit Sync Monthly Payroll to Period Control */}
+      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '1rem' }}>
+        <div>
+          <h1 className="page-title">Payroll &amp; Staff Ledger</h1>
+          <p className="page-subtitle">
+            Manage salaries, monitor overtime risk, and explicitly sync monthly payroll into your financial periods.
+          </p>
+        </div>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.6rem',
+            flexWrap: 'wrap',
+            padding: '0.6rem 0.85rem',
+            backgroundColor: 'var(--bg-surface)',
+            border: '1px solid var(--border-color)',
+            borderRadius: 'var(--border-radius-md)',
+          }}
+        >
+          <span style={{ fontSize: '0.78rem', fontWeight: 600, color: 'var(--text-secondary)' }}>
+            Sync Payroll Period:
+          </span>
+          <input
+            type="month"
+            value={syncDate}
+            onChange={(e) => setSyncDate(e.target.value)}
+            className="form-input text-input tabular-nums"
+            style={{ width: 'auto', padding: '0.35rem 0.6rem', height: '34px' }}
+          />
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={handleSyncPayroll}
+            disabled={syncLoading || personnelList.length === 0}
+          >
+            <RefreshCw size={13} />
+            {syncLoading ? 'Syncing...' : 'Sync Monthly Payroll to Period'}
+          </button>
+        </div>
+      </div>
+
+      {/* KPI Strip */}
+      <div className="kpi-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '1rem' }}>
+        <div className="kpi-card card" style={{ padding: '1.15rem' }}>
+          <div className="kpi-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+              Total Headcount
+            </span>
+            <Users size={15} style={{ color: 'var(--text-muted)' }} />
           </div>
-          <div>
-            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Total Personnel</div>
-            <div style={{ fontSize: '1.5rem', fontWeight: '700' }}>{personnelList.length}</div>
+          <div className="kpi-value tabular-nums" style={{ fontSize: '1.6rem', fontWeight: 800, marginTop: '0.4rem' }}>
+            {headcount}
+          </div>
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+            Active staff registered
           </div>
         </div>
 
-        <div className="card glass-effect" style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '1.25rem' }}>
-          <div style={{ padding: '0.75rem', borderRadius: '50%', backgroundColor: 'var(--color-primary-light)', color: 'var(--color-primary)' }}>
-            <DollarSign size={24} />
+        <div className="kpi-card card" style={{ padding: '1.15rem' }}>
+          <div className="kpi-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+              Base Monthly Salary
+            </span>
+            <DollarSign size={15} style={{ color: 'var(--text-muted)' }} />
           </div>
-          <div>
-            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Total Salary</div>
-            <div style={{ fontSize: '1.5rem', fontWeight: '700' }}>{formatCurrency(totalMonthlySalary)}</div>
+          <div className="kpi-value tabular-nums" style={{ fontSize: '1.6rem', fontWeight: 800, marginTop: '0.4rem' }}>
+            {formatCurrency(totalMonthlySalary, currency)}
           </div>
-        </div>
-
-        <div className="card glass-effect" style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '1.25rem' }}>
-          <div style={{ padding: '0.75rem', borderRadius: '50%', backgroundColor: 'var(--color-warning-light)', color: 'var(--color-warning)' }}>
-            <Clock size={24} />
-          </div>
-          <div>
-            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Total Overtime</div>
-            <div style={{ fontSize: '1.5rem', fontWeight: '700', color: 'var(--color-warning)' }}>{formatCurrency(totalOvertimeCost)}</div>
+          <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
+            Fixed contractual base
           </div>
         </div>
 
-        <div className="card glass-effect" style={{ display: 'flex', alignItems: 'center', gap: '1rem', padding: '1.25rem' }}>
-          <div style={{ padding: '0.75rem', borderRadius: '50%', backgroundColor: 'var(--color-success-light)', color: 'var(--color-success)' }}>
-            <UserCheck size={24} />
+        <div className="kpi-card card" style={{ padding: '1.15rem' }}>
+          <div className="kpi-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+              Overtime Expense
+            </span>
+            <Clock size={15} style={{ color: 'var(--text-muted)' }} />
           </div>
-          <div>
-            <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Total Personnel Cost</div>
-            <div style={{ fontSize: '1.5rem', fontWeight: '700', color: 'var(--color-success)' }}>{formatCurrency(totalMonthlySalary + totalOvertimeCost)}</div>
+          <div className="kpi-value tabular-nums" style={{ fontSize: '1.6rem', fontWeight: 800, marginTop: '0.4rem' }}>
+            {formatCurrency(totalOvertimeCost, currency)}
+          </div>
+          <div className="tabular-nums" style={{ fontSize: '0.78rem', color: totalOvertimeCost > 0 ? 'var(--color-warning)' : 'var(--text-secondary)', marginTop: '0.2rem' }}>
+            {formatHours(totalOvertimeHours)}h logged
+          </div>
+        </div>
+
+        <div className="kpi-card card" style={{ padding: '1.15rem' }}>
+          <div className="kpi-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase' }}>
+              Total Monthly Payroll
+            </span>
+            <Calculator size={15} style={{ color: 'var(--text-muted)' }} />
+          </div>
+          <div className="kpi-value tabular-nums" style={{ fontSize: '1.6rem', fontWeight: 800, marginTop: '0.4rem' }}>
+            {formatCurrency(totalMonthlyPayroll, currency)}
+          </div>
+          <div style={{ fontSize: '0.78rem', marginTop: '0.2rem' }}>
+            {highRiskCount > 0 ? (
+              <span style={{ color: 'var(--color-danger)', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '0.25rem' }}>
+                <ShieldAlert size={13} /> {highRiskCount} high-risk overtime
+              </span>
+            ) : (
+              <span style={{ color: 'var(--text-secondary)' }}>Base salary + overtime</span>
+            )}
           </div>
         </div>
       </div>
 
-      {/* Ana Grid (Form ve Tablo) */}
-      <div className="content-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(350px, 1fr))', gap: '1.5rem', alignItems: 'start' }}>
-        
-        {/* Personel Ekleme Formu */}
-        <div className="card" style={{ animation: 'fadeInUp var(--transition-normal)' }}>
-          <h3 className="widget-title" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1.25rem' }}>
-            <UserCheck size={20} className="text-accent" />
-            Add New Personnel
-          </h3>
+      {error && (
+        <div className="alert alert-danger" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <AlertCircle size={15} /> <span>{error}</span>
+        </div>
+      )}
+      {success && (
+        <div className="alert alert-success" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <UserCheck size={15} /> <span>{success}</span>
+        </div>
+      )}
 
-          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+      {/* Main Grid: Registration/Edit Form + Audit Table */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(300px, 360px) minmax(0, 1fr)', gap: '1.25rem', alignItems: 'start' }}>
+        <div className="card" style={{ padding: '1.25rem' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem', marginBottom: '1rem' }}>
+            <h3 className="card-title" style={{ margin: 0 }}>
+              {editingId ? 'Edit Employee' : 'Add Employee'}
+            </h3>
+            {editingId && (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={handleCancelEdit}>
+                <X size={14} /> Cancel
+              </button>
+            )}
+          </div>
+
+          <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
               <div className="form-group">
-                <label style={{ fontSize: '0.85rem', fontWeight: '500' }}>Name <span style={{ color: 'var(--color-danger)' }}>*</span></label>
-                <input 
-                  type="text" 
-                  name="name" 
-                  className="text-input" 
-                  placeholder="Ahmet"
-                  value={form.name} 
+                <label className="form-label">First Name *</label>
+                <input
+                  type="text"
+                  name="name"
+                  className="form-input text-input"
+                  placeholder="e.g. Alex"
+                  value={form.name}
                   onChange={handleChange}
-                  required 
+                  required
                 />
               </div>
               <div className="form-group">
-                <label style={{ fontSize: '0.85rem', fontWeight: '500' }}>Surname <span style={{ color: 'var(--color-danger)' }}>*</span></label>
-                <input 
-                  type="text" 
-                  name="surname" 
-                  className="text-input" 
-                  placeholder="Yılmaz"
-                  value={form.surname} 
+                <label className="form-label">Last Name *</label>
+                <input
+                  type="text"
+                  name="surname"
+                  className="form-input text-input"
+                  placeholder="e.g. Morgan"
+                  value={form.surname}
                   onChange={handleChange}
-                  required 
+                  required
                 />
               </div>
             </div>
 
             <div className="form-group">
-              <label style={{ fontSize: '0.85rem', fontWeight: '500' }}>Role <span style={{ color: 'var(--color-danger)' }}>*</span></label>
-              <select 
-                name="role" 
-                className="select-input" 
-                style={{ height: '42px' }}
-                value={form.role} 
-                onChange={handleChange}
-              >
-                {roles.map(role => (
-                  <option key={role.value} value={role.value}>{role.label}</option>
+              <label className="form-label">Role *</label>
+              <select name="role" className="select-input form-input" value={form.role} onChange={handleChange}>
+                {ROLES.map((r) => (
+                  <option key={r} value={r}>{r}</option>
                 ))}
               </select>
             </div>
 
             <div className="form-group">
-              <label style={{ fontSize: '0.85rem', fontWeight: '500' }}>Monthly Fixed Salary ($) <span style={{ color: 'var(--color-danger)' }}>*</span></label>
-              <input 
-                type="number" 
-                name="monthly_salary" 
-                className="text-input" 
-                placeholder="35000"
+              <label className="form-label">Monthly Base Salary ({currencySymbol}) *</label>
+              <input
+                type="number"
+                name="monthly_salary"
+                className="form-input text-input tabular-nums"
+                placeholder="3500"
                 min="0"
                 step="0.01"
-                value={form.monthly_salary} 
+                value={form.monthly_salary}
                 onChange={handleChange}
-                required 
+                required
               />
             </div>
 
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem' }}>
               <div className="form-group">
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.85rem', fontWeight: '500' }}>
-                  Overtime Hourly Rate ($)
-                </label>
-                <input 
-                  type="number" 
-                  name="overtime_rate" 
-                  className="text-input" 
-                  placeholder="250"
+                <label className="form-label">Overtime Rate ({currencySymbol}/hr)</label>
+                <input
+                  type="number"
+                  name="overtime_rate"
+                  className="form-input text-input tabular-nums"
+                  placeholder="25"
                   min="0"
                   step="0.01"
-                  value={form.overtime_rate} 
+                  value={form.overtime_rate}
                   onChange={handleChange}
                 />
               </div>
               <div className="form-group">
-                <label style={{ fontSize: '0.85rem', fontWeight: '500' }}>Overtime Hours (hrs)</label>
-                <input 
-                  type="number" 
-                  name="overtime_hours" 
-                  className="text-input" 
-                  placeholder="10"
+                <label className="form-label">Overtime Hours</label>
+                <input
+                  type="number"
+                  name="overtime_hours"
+                  className="form-input text-input tabular-nums"
+                  placeholder="0"
                   min="0"
                   step="0.5"
-                  value={form.overtime_hours} 
+                  value={form.overtime_hours}
                   onChange={handleChange}
                 />
               </div>
             </div>
 
-            {/* Mesaj Bildirimleri */}
-            {error && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem', borderRadius: 'var(--border-radius-sm)', backgroundColor: 'var(--color-danger-light)', color: 'var(--color-danger)', fontSize: '0.85rem' }}>
-                <AlertCircle size={16} style={{ flexShrink: 0 }} />
-                <span>{error}</span>
+            <div
+              style={{
+                padding: '0.75rem',
+                borderRadius: 'var(--border-radius-sm)',
+                backgroundColor: 'var(--bg-main)',
+                border: '1px solid var(--border-color)',
+                fontSize: '0.8rem',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '0.3rem',
+              }}
+            >
+              <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
+                <span>Base Salary</span>
+                <span className="tabular-nums">{formatCurrency(formBaseSalary, currency)}</span>
               </div>
-            )}
-
-            {success && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.75rem', borderRadius: 'var(--border-radius-sm)', backgroundColor: 'var(--color-success-light)', color: 'var(--color-success)', fontSize: '0.85rem' }}>
-                <UserCheck size={16} style={{ flexShrink: 0 }} />
-                <span>{success}</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', color: 'var(--text-secondary)' }}>
+                <span>Overtime ({formatHours(form.overtime_hours)}h)</span>
+                <span className="tabular-nums">{formatCurrency(formOvertimeExpense, currency)}</span>
               </div>
-            )}
+              <div style={{ display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border-color)', paddingTop: '0.3rem', fontWeight: 700 }}>
+                <span>Est. Monthly Cost</span>
+                <span className="tabular-nums">{formatCurrency(formTotalCost, currency)}</span>
+              </div>
+            </div>
 
-            <button type="submit" className="btn btn-primary btn-lg" style={{ marginTop: '0.5rem', width: '100%' }} disabled={submitLoading}>
+            <button type="submit" className="btn btn-primary" disabled={submitLoading}>
               {submitLoading ? (
                 <>
-                  <Loader2 size={18} className="animate-spin" style={{ animation: 'spin 1s linear infinite' }} />
-                  Saving...
+                  <Loader2 size={15} /> Saving...
+                </>
+              ) : editingId ? (
+                <>
+                  <Check size={15} /> Save Changes
                 </>
               ) : (
                 <>
-                  <Plus size={18} />
-                  Add Personnel
+                  <Plus size={15} /> Add to Payroll
                 </>
               )}
             </button>
           </form>
         </div>
 
-        {/* Personel Listesi ve Tablosu */}
-        <div className="card" style={{ gridColumn: 'span 2', display: 'flex', flexDirection: 'column', gap: '1rem', minHeight: '380px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderBottom: '1px solid var(--border-color)', paddingBottom: '0.75rem' }}>
-            <h3 className="widget-title" style={{ margin: 0 }}>Personnel & Overtime Tracking List</h3>
-            <span style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>Total: {personnelList.length} Employees</span>
+        <div className="card" style={{ padding: '1.25rem', minHeight: '420px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem', flexWrap: 'wrap', gap: '0.5rem' }}>
+            <div>
+              <h3 className="card-title" style={{ margin: 0 }}>Payroll &amp; Overtime Audit Table</h3>
+              <p style={{ margin: '0.2rem 0 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                Monthly base compensation, overtime liability, and risk flags.
+              </p>
+            </div>
+            <span className="badge badge-neutral tabular-nums">{personnelList.length} Staff</span>
           </div>
 
           {loading ? (
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, gap: '0.5rem' }}>
-              <Loader2 size={36} style={{ color: 'var(--color-accent)', animation: 'spin 1s linear infinite' }} />
-              <span style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>Loading personnel list...</span>
-            </div>
+            <div className="skeleton" style={{ height: '240px', width: '100%' }} />
           ) : personnelList.length === 0 ? (
-            /* Empty State */
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', flex: 1, padding: '3rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-              <div style={{ width: '64px', height: '64px', borderRadius: '50%', backgroundColor: 'var(--bg-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', marginBottom: '1rem' }}>
-                <Users size={32} style={{ color: 'var(--text-muted)' }} />
-              </div>
-              <h4 style={{ color: 'var(--text-main)', marginBottom: '0.5rem', fontWeight: 600 }}>No Registered Personnel</h4>
-              <p style={{ fontSize: '0.85rem', maxWidth: '380px', margin: '0 auto 1.5rem auto' }}>
-                Manage your team, calculate working hours and costs by adding personnel using the form on the left.
+            <div className="empty-state" style={{ padding: '3rem 1rem' }}>
+              <Users size={32} style={{ color: 'var(--text-muted)', marginBottom: '0.75rem' }} />
+              <h4 style={{ margin: '0 0 0.35rem 0' }}>No Personnel Recorded</h4>
+              <p style={{ margin: 0, fontSize: '0.84rem', color: 'var(--text-secondary)', maxWidth: '360px' }}>
+                Add employees on the left to calculate monthly payroll exposure and sync labor costs to your financial ledger.
               </p>
             </div>
           ) : (
-            /* Personel Tablosu */
-            <div style={{ overflowX: 'auto' }}>
-              <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left', fontSize: '0.85rem' }}>
+            <div className="table-wrapper" style={{ overflowX: 'auto' }}>
+              <table className="data-table" style={{ width: '100%' }}>
                 <thead>
-                  <tr style={{ borderBottom: '2px solid var(--border-color)', color: 'var(--text-muted)' }}>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600' }}>Full Name</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600' }}>Role</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'right' }}>Monthly Salary</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'right' }}>Overtime Rate</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'right' }}>Overtime Hours</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'right' }}>Overtime Expense</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'right' }}>Total Cost</th>
-                    <th style={{ padding: '0.75rem 0.5rem', fontWeight: '600', textAlign: 'center' }}>Action</th>
+                  <tr>
+                    <th>Employee</th>
+                    <th>Role</th>
+                    <th style={{ textAlign: 'right' }}>Base Salary</th>
+                    <th style={{ textAlign: 'right' }}>OT Rate</th>
+                    <th style={{ textAlign: 'right' }}>OT Hours</th>
+                    <th style={{ textAlign: 'right' }}>OT Expense</th>
+                    <th style={{ textAlign: 'right' }}>Total Cost</th>
+                    <th style={{ textAlign: 'center' }}>Overtime Risk</th>
+                    <th style={{ textAlign: 'center' }}>Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {personnelList.map((person) => {
-                    const overtimeExpense = calculateOvertimeExpense(person.overtime_rate, person.overtime_hours);
+                    const overtimeExpense = getOvertimeExpense(person);
                     const totalCost = Number(person.monthly_salary || 0) + overtimeExpense;
+                    const risk = getOvertimeRisk(person.monthly_salary, overtimeExpense, person.overtime_hours);
+
                     return (
-                      <tr 
-                        key={person.id} 
-                        style={{ borderBottom: '1px solid var(--border-light)', transition: 'background-color var(--transition-fast)' }}
-                        onMouseEnter={(e) => e.currentTarget.style.backgroundColor = 'var(--bg-secondary)'}
-                        onMouseLeave={(e) => e.currentTarget.style.backgroundColor = 'transparent'}
-                      >
-                        <td style={{ padding: '0.85rem 0.5rem', fontWeight: '500', color: 'var(--text-main)' }}>
-                          {person.name} {person.surname}
+                      <tr key={person.id} style={{ borderLeft: `3px solid ${risk.rowBorder}` }}>
+                        <td style={{ fontWeight: 600 }}>{person.name} {person.surname}</td>
+                        <td><span className="badge badge-neutral">{person.role}</span></td>
+                        <td className="tabular-nums" style={{ textAlign: 'right' }}>{formatCurrency(person.monthly_salary, currency)}</td>
+                        <td className="tabular-nums" style={{ textAlign: 'right', color: 'var(--text-secondary)' }}>
+                          {formatCurrency(person.overtime_rate, currency)}/h
                         </td>
-                        <td style={{ padding: '0.85rem 0.5rem' }}>
-                          <span style={{ 
-                            display: 'inline-block',
-                            padding: '0.2rem 0.5rem', 
-                            borderRadius: '4px', 
-                            fontSize: '0.75rem', 
-                            fontWeight: '500',
-                            backgroundColor: 'var(--bg-secondary)', 
-                            color: 'var(--text-secondary)',
-                            border: '1px solid var(--border-color)'
-                          }}>
-                            {person.role}
+                        <td className="tabular-nums" style={{ textAlign: 'right' }}>{formatHours(person.overtime_hours)}h</td>
+                        <td className="tabular-nums" style={{ textAlign: 'right' }}>
+                          {overtimeExpense > 0 ? formatCurrency(overtimeExpense, currency) : '—'}
+                        </td>
+                        <td className="tabular-nums" style={{ textAlign: 'right', fontWeight: 700 }}>
+                          {formatCurrency(totalCost, currency)}
+                        </td>
+                        <td style={{ textAlign: 'center' }}>
+                          <span className={`badge ${risk.badgeClass}`} title={risk.description}>
+                            {risk.label}
                           </span>
                         </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'right' }}>
-                          {formatCurrency(person.monthly_salary)}
-                        </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'right' }}>
-                          {formatCurrency(person.overtime_rate)}
-                        </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'right', fontWeight: '500' }}>
-                          {person.overtime_hours || 0} hrs
-                        </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'right', fontWeight: '500', color: 'var(--color-warning)' }}>
-                          {formatCurrency(overtimeExpense)}
-                        </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'right', fontWeight: '600', color: 'var(--color-success)' }}>
-                          {formatCurrency(totalCost)}
-                        </td>
-                        <td style={{ padding: '0.85rem 0.5rem', textAlign: 'center' }}>
-                          <button 
-                            onClick={() => handleDelete(person.id)}
-                            className="close-chat-btn"
-                            title="Delete Personnel"
-                            style={{ color: 'var(--color-danger)', display: 'inline-flex', padding: '0.35rem' }}
-                          >
-                            <Trash2 size={16} />
-                          </button>
+                        <td style={{ textAlign: 'center' }}>
+                          <div style={{ display: 'inline-flex', gap: '0.35rem' }}>
+                            <button
+                              type="button"
+                              className="btn btn-outline btn-sm"
+                              onClick={() => handleEdit(person)}
+                              title="Edit employee"
+                              style={{ padding: '0.3rem 0.45rem' }}
+                            >
+                              <Edit2 size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              onClick={() => handleDelete(person.id)}
+                              title="Delete employee"
+                              style={{ padding: '0.3rem 0.45rem' }}
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -420,14 +633,6 @@ function PersonnelManager() {
           )}
         </div>
       </div>
-      
-      {/* Inline style for CSS spin animation */}
-      <style>{`
-        @keyframes spin {
-          0% { transform: rotate(0deg); }
-          100% { transform: rotate(360deg); }
-        }
-      `}</style>
     </div>
   );
 }

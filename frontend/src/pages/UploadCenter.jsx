@@ -1,23 +1,56 @@
 import React, { useRef, useState } from 'react';
 import { useOutletContext, useNavigate } from 'react-router-dom';
-import { UploadCloud, CheckCircle, AlertTriangle, Sparkles } from 'lucide-react';
-import { motion } from 'framer-motion';
+import {
+  UploadCloud,
+  CheckCircle,
+  AlertTriangle,
+  Sparkles,
+  ArrowRight,
+  RefreshCw,
+  FileSpreadsheet,
+  RotateCcw,
+} from 'lucide-react';
 import ManualDataEntry from '../components/ManualDataEntry';
+import { api } from '../services/api';
+
+const MAPPING_FIELD_OPTIONS = [
+  { value: '', label: 'Ignore / Do Not Import' },
+  { value: 'date', label: 'Period / Date (YYYY-MM)' },
+  { value: 'revenue', label: 'Net Revenue / Income' },
+  { value: 'expenses', label: 'Total Expenses' },
+  { value: 'rent_expense', label: 'Rent Expense' },
+  { value: 'personnel_expense', label: 'Personnel Expense' },
+  { value: 'marketing_expense', label: 'Marketing Expense' },
+  { value: 'material_expense', label: 'Material / COGS Expense' },
+  { value: 'other_expense', label: 'Other Expense' },
+  { value: 'product', label: 'Product / Service Name' },
+  { value: 'units', label: 'Units Sold' },
+  { value: 'cost_per_unit', label: 'Unit Cost' },
+];
 
 function UploadCenter() {
-  const { token, apiBase, fetchData } = useOutletContext();
+  const { currency = 'USD', fetchData } = useOutletContext() || {};
   const navigate = useNavigate();
-  const onUploadSuccess = async () => {
-    await fetchData();
-    navigate('/app/dashboard');
-  };
-  const [activeUploadTab, setActiveUploadTab] = useState('file'); // 'file' or 'manual'
+
+  const [activeUploadTab, setActiveUploadTab] = useState('file');
   const fileInputRef = useRef(null);
-  const [uploadLoading, setUploadLoading] = useState(false);
-  const [uploadStatus, setUploadStatus] = useState({ type: '', message: '', data: null });
   const [isDragging, setIsDragging] = useState(false);
-  const [unmatchedColumn, setUnmatchedColumn] = useState(null);
-  const [matchedSelection, setMatchedSelection] = useState('');
+
+  // Step 1: Preview & Mapping state
+  const [selectedFile, setSelectedFile] = useState(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewData, setPreviewData] = useState(null);
+  const [columnMapping, setColumnMapping] = useState({});
+  const [importMode, setImportMode] = useState('merge');
+
+  // Step 2: Final Import state
+  const [importLoading, setImportLoading] = useState(false);
+  const [importResult, setImportResult] = useState(null);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  // Demo Data state
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoSuccess, setDemoSuccess] = useState('');
 
   const handleDragOver = (e) => {
     e.preventDefault();
@@ -32,267 +65,519 @@ function UploadCenter() {
   const handleDrop = (e) => {
     e.preventDefault();
     setIsDragging(false);
-    if (!uploadLoading && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      handleFile(e.dataTransfer.files[0]);
+    if (!previewLoading && !importLoading && e.dataTransfer.files?.length > 0) {
+      handleSelectFile(e.dataTransfer.files[0]);
     }
   };
 
-  const handleFileUpload = async (e) => {
-    const file = e.target.files[0];
-    if (file) handleFile(file);
+  const handleFileInputChange = (e) => {
+    const file = e.target.files?.[0];
+    if (file) handleSelectFile(file);
   };
 
-  const handleFile = async (file) => {
-    setUploadLoading(true);
-    setUploadStatus({ type: '', message: '', data: null });
-    setUnmatchedColumn(null);
-    setMatchedSelection('');
-
-    const formData = new FormData();
-    formData.append('file', file);
+  const handleSelectFile = async (file) => {
+    setSelectedFile(file);
+    setPreviewLoading(true);
+    setPreviewData(null);
+    setImportResult(null);
+    setErrorMsg('');
+    setDemoSuccess('');
 
     try {
-      const res = await fetch(`${apiBase}/api/upload`, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`
-        },
-        body: formData,
-      });
-
-      if (res.ok) {
-        const result = await res.json();
-        
-        let unmatched = null;
-        if (result.unmatched_columns && result.unmatched_columns.length > 0) {
-          unmatched = result.unmatched_columns[0];
+      const preview = await api.previewUpload(file);
+      setPreviewData(preview);
+      // Initialize interactive column mapping from suggested_mapping
+      const initialMap = {};
+      const cols = Array.isArray(preview?.columns) ? preview.columns : [];
+      const suggested = preview?.suggested_mapping || {};
+      cols.forEach((col) => {
+        if (suggested[col]) {
+          initialMap[col] = suggested[col];
+        } else {
+          // Also check if suggested_mapping is { targetField: sourceCol }
+          const matchedEntry = Object.entries(suggested).find(([, src]) => src === col);
+          initialMap[col] = matchedEntry ? matchedEntry[0] : '';
         }
-        setUnmatchedColumn(unmatched);
-
-        setUploadStatus({
-          type: 'success',
-          message: `${file.name} uploaded successfully!`,
-          data: result
-        });
-      } else {
-        const err = await res.json();
-        setUploadStatus({ type: 'error', message: err.detail || 'File upload error.', data: null });
-      }
+      });
+      setColumnMapping(initialMap);
     } catch (err) {
-      setUploadStatus({ type: 'error', message: 'Could not connect to the server. Please ensure the API server is running.', data: null });
+      setErrorMsg(err.message || 'Unable to preview this file. Verify it is a valid CSV or Excel (.xlsx/.xls) file.');
     } finally {
-      setUploadLoading(false);
+      setPreviewLoading(false);
     }
   };
 
-  return (
-    <div className="card" style={{ maxWidth: '800px', margin: '0 auto', width: '100%', flexShrink: 0 }}>
-      <h2 className="widget-title">Financial Data Import Center</h2>
-      <p style={{ color: 'var(--text-secondary)', fontSize: '0.95rem', marginBottom: '1.5rem', lineHeight: 1.5 }}>
-        Choose one of the methods below to import your business revenue, expenses, or product sales breakdown.
-      </p>
+  const handleMappingChange = (columnName, targetField) => {
+    setColumnMapping((prev) => ({
+      ...prev,
+      [columnName]: targetField,
+    }));
+  };
 
-      {/* Tab Selection */}
-      <div style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', marginBottom: '2rem', gap: '1rem' }}>
-        <button 
-          onClick={() => setActiveUploadTab('file')}
-          style={{ 
-            padding: '0.75rem 1.5rem', 
-            border: 'none', 
-            background: 'none', 
-            borderBottom: activeUploadTab === 'file' ? '3px solid var(--color-primary)' : '3px solid transparent', 
-            color: activeUploadTab === 'file' ? 'var(--color-primary)' : 'var(--text-secondary)',
-            fontWeight: 600,
-            cursor: 'pointer',
-            fontSize: '0.95rem',
-            transition: 'all 0.2s ease'
-          }}
-        >
-          File Upload
-        </button>
-        <button 
-          onClick={() => setActiveUploadTab('manual')}
-          style={{ 
-            padding: '0.75rem 1.5rem', 
-            border: 'none', 
-            background: 'none', 
-            borderBottom: activeUploadTab === 'manual' ? '3px solid var(--color-primary)' : '3px solid transparent', 
-            color: activeUploadTab === 'manual' ? 'var(--color-primary)' : 'var(--text-secondary)',
-            fontWeight: 600,
-            cursor: 'pointer',
-            fontSize: '0.95rem',
-            transition: 'all 0.2s ease'
-          }}
-        >
-          Manual Entry
-        </button>
+  const handleConfirmImport = async () => {
+    if (!selectedFile) return;
+    setImportLoading(true);
+    setErrorMsg('');
+
+    // Build clean mapping excluding skipped columns
+    const cleanMapping = {};
+    Object.entries(columnMapping).forEach(([col, target]) => {
+      if (target) cleanMapping[col] = target;
+    });
+
+    try {
+      const result = await api.uploadFile(selectedFile, {
+        columnMapping: cleanMapping,
+        importMode,
+      });
+      setImportResult(result);
+      if (fetchData) await fetchData();
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to import financial data.');
+    } finally {
+      setImportLoading(false);
+    }
+  };
+
+  const handleResetUpload = () => {
+    setSelectedFile(null);
+    setPreviewData(null);
+    setColumnMapping({});
+    setImportResult(null);
+    setErrorMsg('');
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleLoadDemo = async () => {
+    setDemoLoading(true);
+    setErrorMsg('');
+    setDemoSuccess('');
+    try {
+      await api.loadDemoData();
+      if (fetchData) await fetchData();
+      setDemoSuccess('Sample SME dataset loaded. You can inspect it in the Dashboard or Manual Entry tab.');
+    } catch (err) {
+      setErrorMsg(err.message || 'Failed to load demo dataset.');
+    } finally {
+      setDemoLoading(false);
+    }
+  };
+
+  const previewColumns = Array.isArray(previewData?.columns) ? previewData.columns : [];
+  const sampleRows = Array.isArray(previewData?.sample_rows) ? previewData.sample_rows : [];
+  const unmatchedCols = new Set(previewData?.unmatched_columns || []);
+
+  return (
+    <div className="page-container" style={{ maxWidth: '980px', margin: '0 auto', width: '100%', display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <div className="page-header" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '1rem' }}>
+        <div>
+          <h1 className="page-title">Data &amp; Import Center</h1>
+          <p className="page-subtitle">
+            Import CSV or Excel spreadsheets with interactive column mapping, or manage records manually.
+          </p>
+        </div>
+        <div className="page-actions">
+          <button type="button" className="btn btn-outline" onClick={handleLoadDemo} disabled={demoLoading}>
+            <RefreshCw size={15} /> {demoLoading ? 'Loading Demo...' : 'Load Demo Data'}
+          </button>
+        </div>
       </div>
 
-      {activeUploadTab === 'file' ? (
-        <>
-          <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem', marginBottom: '2rem', lineHeight: 1.5 }}>
-            Upload an <strong>Excel (.xlsx)</strong> or <strong>CSV</strong> file containing your business revenue, expenses, or product sales breakdown. Our AI model will analyze this file to generate financial reports and growth recommendations instantly.
-          </p>
+      {demoSuccess && (
+        <div className="alert alert-success" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem' }}>
+          <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+            <CheckCircle size={16} /> {demoSuccess}
+          </span>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => navigate('/app/dashboard')}>
+            Go to Dashboard <ArrowRight size={14} />
+          </button>
+        </div>
+      )}
 
-          <div 
-            className={`file-upload-card ${isDragging ? 'dragging' : ''}`}
-            onClick={() => !uploadLoading && fileInputRef.current.click()}
-            onDragOver={handleDragOver}
-            onDragLeave={handleDragLeave}
-            onDrop={handleDrop}
-            style={{ 
-              cursor: uploadLoading ? 'not-allowed' : 'pointer',
-              border: isDragging ? '2px dashed var(--color-primary)' : '2px dashed var(--border-color)',
-              backgroundColor: isDragging ? 'var(--color-primary-light)' : 'transparent'
+      {errorMsg && (
+        <div className="alert alert-danger" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <AlertTriangle size={16} />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      <div className="card" style={{ padding: '1.5rem' }}>
+        <div className="tab-bar" style={{ display: 'flex', borderBottom: '1px solid var(--border-color)', marginBottom: '1.5rem', gap: '1rem' }}>
+          <button
+            type="button"
+            className={`tab-btn ${activeUploadTab === 'file' ? 'active' : ''}`}
+            onClick={() => setActiveUploadTab('file')}
+            style={{
+              padding: '0.7rem 1.25rem',
+              border: 'none',
+              background: 'none',
+              borderBottom: activeUploadTab === 'file' ? '2.5px solid var(--color-accent)' : '2.5px solid transparent',
+              color: activeUploadTab === 'file' ? 'var(--color-accent)' : 'var(--text-secondary)',
+              fontWeight: 600,
+              cursor: 'pointer',
+              fontSize: '0.94rem',
             }}
           >
-            <div className="upload-icon-container">
-              <UploadCloud size={36} />
-            </div>
-            <h3>{uploadLoading ? 'Processing File...' : 'Select an Excel or CSV File'}</h3>
-            <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
-              You can drag and drop the file, or click to select it from your computer.
-            </p>
-            <input 
-              type="file" 
-              ref={fileInputRef}
-              className="file-input" 
-              accept=".csv, .xlsx, .xls"
-              onChange={handleFileUpload}
-              disabled={uploadLoading}
-            />
-          </div>
+            Spreadsheet Import (CSV / Excel)
+          </button>
+          <button
+            type="button"
+            className={`tab-btn ${activeUploadTab === 'manual' ? 'active' : ''}`}
+            onClick={() => setActiveUploadTab('manual')}
+            style={{
+              padding: '0.7rem 1.25rem',
+              border: 'none',
+              background: 'none',
+              borderBottom: activeUploadTab === 'manual' ? '2.5px solid var(--color-accent)' : '2.5px solid transparent',
+              color: activeUploadTab === 'manual' ? 'var(--color-accent)' : 'var(--text-secondary)',
+              fontWeight: 600,
+              cursor: 'pointer',
+              fontSize: '0.94rem',
+            }}
+          >
+            Manual Entry &amp; Editor
+          </button>
+        </div>
 
-          {uploadStatus.message && (
-            <div style={{ marginTop: '2rem' }}>
-              <div 
-                className="insight-item" 
-                style={{ 
-                  borderLeftColor: uploadStatus.type === 'success' ? 'var(--color-success)' : 'var(--color-danger)',
-                  backgroundColor: uploadStatus.type === 'success' ? 'var(--color-success-light)' : 'var(--color-danger-light)',
-                }}
-              >
-                <div className="insight-icon-wrapper">
-                  {uploadStatus.type === 'success' ? (
-                    <CheckCircle size={18} style={{ color: 'var(--color-success)' }} />
-                  ) : (
-                    <AlertTriangle size={18} style={{ color: 'var(--color-danger)' }} />
-                  )}
+        {activeUploadTab === 'file' ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
+            {/* Step Indicator */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap', fontSize: '0.82rem' }}>
+              <span className={`badge ${!previewData && !importResult ? 'badge-primary' : 'badge-success'}`}>
+                1. Upload &amp; Detect Columns
+              </span>
+              <ArrowRight size={14} style={{ color: 'var(--text-muted)' }} />
+              <span className={`badge ${previewData && !importResult ? 'badge-primary' : importResult ? 'badge-success' : 'badge-neutral'}`}>
+                2. Map Columns &amp; Import Mode
+              </span>
+              <ArrowRight size={14} style={{ color: 'var(--text-muted)' }} />
+              <span className={`badge ${importResult ? 'badge-success' : 'badge-neutral'}`}>
+                3. Confirm &amp; Analyze
+              </span>
+            </div>
+
+            {/* Step 1: Dropzone */}
+            {!previewData && !importResult && (
+              <>
+                <div
+                  className={`file-upload-card ${isDragging ? 'dragging' : ''}`}
+                  onClick={() => !previewLoading && fileInputRef.current?.click()}
+                  onDragOver={handleDragOver}
+                  onDragLeave={handleDragLeave}
+                  onDrop={handleDrop}
+                  style={{
+                    cursor: previewLoading ? 'not-allowed' : 'pointer',
+                    border: isDragging ? '2px dashed var(--color-accent)' : '2px dashed var(--border-color)',
+                    backgroundColor: isDragging ? 'var(--color-accent-light)' : 'var(--bg-main)',
+                    borderRadius: 'var(--border-radius-md)',
+                    padding: '2.5rem 1.5rem',
+                    textAlign: 'center',
+                  }}
+                >
+                  <div style={{ color: 'var(--color-accent)', marginBottom: '0.75rem' }}>
+                    <UploadCloud size={36} />
+                  </div>
+                  <h3 style={{ margin: '0 0 0.35rem 0', fontSize: '1.05rem' }}>
+                    {previewLoading ? 'Inspecting spreadsheet columns...' : 'Select or drop a CSV / Excel file'}
+                  </h3>
+                  <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', margin: 0 }}>
+                    Supports <strong>.csv</strong>, <strong>.xlsx</strong>, and <strong>.xls</strong>. You will preview and confirm column mappings before importing.
+                  </p>
+                  <input
+                    type="file"
+                    ref={fileInputRef}
+                    className="file-input"
+                    accept=".csv,.xlsx,.xls"
+                    onChange={handleFileInputChange}
+                    disabled={previewLoading}
+                    style={{ display: 'none' }}
+                  />
                 </div>
-                <div className="insight-content-area">
-                  <span className="insight-title-text">{uploadStatus.type === 'success' ? 'Success' : 'Error'}</span>
-                  <span className="insight-description-text">{uploadStatus.message}</span>
+
+                {/* Template Guide */}
+                <div style={{ backgroundColor: 'var(--bg-main)', borderRadius: 'var(--border-radius-md)', border: '1px solid var(--border-color)', overflow: 'hidden' }}>
+                  <div style={{ padding: '0.9rem 1.25rem', borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--bg-surface)' }}>
+                    <h4 style={{ fontSize: '0.95rem', fontWeight: 700, margin: 0, color: 'var(--text-main)' }}>
+                      Supported File Structures
+                    </h4>
+                  </div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1.25rem', padding: '1.15rem 1.25rem' }}>
+                    <div>
+                      <span style={{ fontSize: '0.86rem', fontWeight: 700, color: 'var(--text-main)', display: 'block', marginBottom: '0.5rem' }}>
+                        Monthly Financials
+                      </span>
+                      <ul style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', paddingLeft: '1.2rem', margin: 0, lineHeight: 1.75 }}>
+                        <li><strong>date</strong> (e.g. 2025-01, Jan 2025)</li>
+                        <li><strong>revenue</strong> &amp; <strong>expenses</strong></li>
+                        <li>Optional: rent, personnel, marketing, material, other</li>
+                      </ul>
+                    </div>
+                    <div>
+                      <span style={{ fontSize: '0.86rem', fontWeight: 700, color: 'var(--text-main)', display: 'block', marginBottom: '0.5rem' }}>
+                        Product &amp; Service Sales
+                      </span>
+                      <ul style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', paddingLeft: '1.2rem', margin: 0, lineHeight: 1.75 }}>
+                        <li><strong>product</strong> (e.g. Espresso, Pro Plan)</li>
+                        <li><strong>units</strong> &amp; <strong>revenue</strong></li>
+                        <li>Optional: <strong>cost_per_unit</strong></li>
+                      </ul>
+                    </div>
+                  </div>
                 </div>
-              </div>
-              
-              {uploadStatus.type === 'success' && uploadStatus.data && (
-                <div style={{ marginTop: '1.5rem', padding: '1.5rem', backgroundColor: 'var(--bg-main)', borderRadius: '12px', border: '1px solid var(--border-color)', boxShadow: '0 4px 12px rgba(0,0,0,0.05)' }}>
-                  <h4 style={{ marginBottom: '1.25rem', color: 'var(--text-main)', fontSize: '1.05rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                    <Sparkles size={18} style={{ color: 'var(--color-primary)' }}/> Data Quality Summary
+              </>
+            )}
+
+            {/* Step 2: Interactive Preview, Mapping & Import Mode */}
+            {previewData && !importResult && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', padding: '0.85rem 1rem', backgroundColor: 'var(--bg-main)', borderRadius: 'var(--border-radius-md)', border: '1px solid var(--border-color)' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+                    <FileSpreadsheet size={20} style={{ color: 'var(--color-accent)' }} />
+                    <div>
+                      <div style={{ fontWeight: 700, fontSize: '0.92rem' }}>{selectedFile?.name}</div>
+                      <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)' }}>
+                        Detected type: <strong>{previewData.detected_type || 'financial'}</strong> •{' '}
+                        <span className="tabular-nums">{previewData.total_rows || sampleRows.length}</span> rows •{' '}
+                        <span className="tabular-nums">{previewColumns.length}</span> columns
+                      </div>
+                    </div>
+                  </div>
+                  <button type="button" className="btn btn-outline btn-sm" onClick={handleResetUpload}>
+                    <RotateCcw size={13} /> Choose Different File
+                  </button>
+                </div>
+
+                {unmatchedCols.size > 0 && (
+                  <div className="alert alert-warning" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <AlertTriangle size={16} style={{ flexShrink: 0 }} />
+                    <span>
+                      {unmatchedCols.size} {unmatchedCols.size === 1 ? 'column was' : 'columns were'} not auto-matched ({Array.from(unmatchedCols).join(', ')}). Map them below or leave as Ignore.
+                    </span>
+                  </div>
+                )}
+
+                {/* Column Mapping Controls */}
+                <div>
+                  <h4 style={{ margin: '0 0 0.65rem 0', fontSize: '0.92rem', fontWeight: 700 }}>
+                    Column Mapping
                   </h4>
-                  
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: '1.5rem' }}>
-                    <div style={{ padding: '0.5rem 1rem', backgroundColor: 'var(--color-primary-light)', color: 'var(--color-primary)', borderRadius: '20px', fontWeight: 'bold' }}>
-                      Quality Score: {uploadStatus.data.quality_score || 'A'}
-                    </div>
-                    <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
-                      <strong>{uploadStatus.data.records_count || 0}</strong> financial records, <strong>{uploadStatus.data.products_count || 0}</strong> product/service data items processed.
-                    </div>
-                  </div>
-
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
-                    <div style={{ backgroundColor: 'var(--bg-card)', padding: '1rem', borderRadius: '8px', border: '1px solid var(--color-success-light)' }}>
-                      <h5 style={{ color: 'var(--color-success)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <CheckCircle size={16} /> Strengths
-                      </h5>
-                      <ul style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', paddingLeft: '1.25rem', margin: 0, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                        {(uploadStatus.data.strong_points || ['Data format compatible', 'No missing dates']).map((pt, i) => (
-                          <li key={i}>{pt}</li>
-                        ))}
-                      </ul>
-                    </div>
-                    <div style={{ backgroundColor: 'var(--bg-card)', padding: '1rem', borderRadius: '8px', border: '1px solid var(--color-warning-light)' }}>
-                      <h5 style={{ color: 'var(--color-warning)', marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <AlertTriangle size={16} /> Weaknesses
-                      </h5>
-                      <ul style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', paddingLeft: '1.25rem', margin: 0, display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                        {(uploadStatus.data.missing_points || ['Some categories unclear']).map((pt, i) => (
-                          <li key={i}>{pt}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                  
-                  {unmatchedColumn && (
-                    <div style={{ marginTop: '1.5rem', backgroundColor: 'var(--bg-main)', padding: '1rem', borderRadius: '8px', border: '1px solid var(--color-warning-light)' }}>
-                      <h5 style={{ color: 'var(--color-warning)', marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                        <AlertTriangle size={16} /> Column Matching Required
-                      </h5>
-                      <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
-                        The system could not recognize the column named <strong>"{unmatchedColumn}"</strong>. What does this column represent?
-                      </p>
-                      <select 
-                        className="form-input" 
-                        value={matchedSelection} 
-                        onChange={(e) => setMatchedSelection(e.target.value)}
-                        style={{ marginBottom: '1rem' }}
-                      >
-                        <option value="">-- Please Select --</option>
-                        <option value="revenue">Revenue / Income</option>
-                        <option value="expenses">Expenses / Cost</option>
-                        <option value="date">Date / Period</option>
-                        <option value="product">Product / Service</option>
-                      </select>
-                    </div>
-                  )}
-
-                  <div style={{ marginTop: '2rem', display: 'flex', justifyContent: 'flex-end' }}>
-                    <button 
-                      className="btn btn-primary" 
-                      style={{ padding: '0.75rem 2rem', fontSize: '1rem', fontWeight: 600 }}
-                      onClick={() => onUploadSuccess && onUploadSuccess()}
-                      disabled={unmatchedColumn && !matchedSelection}
-                    >
-                      Go to Dashboard
-                    </button>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '0.75rem' }}>
+                    {previewColumns.map((col) => {
+                      const isUnmatched = unmatchedCols.has(col) && !columnMapping[col];
+                      return (
+                        <div
+                          key={col}
+                          style={{
+                            padding: '0.75rem',
+                            borderRadius: 'var(--border-radius-sm)',
+                            backgroundColor: 'var(--bg-main)',
+                            border: isUnmatched ? '1px solid var(--color-warning)' : '1px solid var(--border-color)',
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: '0.35rem',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+                            <span style={{ fontSize: '0.82rem', fontWeight: 700, color: 'var(--text-main)' }}>{col}</span>
+                            {isUnmatched && <span className="badge badge-warning" style={{ fontSize: '0.66rem' }}>Unmatched</span>}
+                          </div>
+                          <select
+                            className="select-input form-input"
+                            value={columnMapping[col] || ''}
+                            onChange={(e) => handleMappingChange(col, e.target.value)}
+                          >
+                            {MAPPING_FIELD_OPTIONS.map((opt) => (
+                              <option key={opt.value || 'skip'} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
-              )}
-            </div>
-          )}
 
-          <div style={{ marginTop: '3rem', backgroundColor: 'var(--bg-main)', borderRadius: '12px', border: '1px solid var(--border-color)', overflow: 'hidden' }}>
-            <div style={{ padding: '1.25rem 1.5rem', borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--bg-card)' }}>
-              <h4 style={{ fontSize: '1rem', fontWeight: 600, margin: 0, color: 'var(--text-main)' }}>Recommended File Template Structure</h4>
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginTop: '0.25rem', marginBottom: 0 }}>Standard column names for the most efficient processing.</p>
-            </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0', padding: '1.5rem' }}>
-              <div style={{ borderRight: '1px solid var(--border-color)', paddingRight: '1.5rem' }}>
-                <span style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-main)', display: 'block', marginBottom: '0.75rem' }}>Monthly Finance Template:</span>
-                <ul style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', paddingLeft: '1.25rem', margin: 0, lineHeight: 1.8 }}>
-                  <li><strong>Date / Month</strong> (e.g., January)</li>
-                  <li><strong>Revenue / Income</strong> (e.g., 280000)</li>
-                  <li><strong>Expenses / Cost</strong> (e.g., 190000)</li>
-                </ul>
+                {/* Sample Rows Preview Table */}
+                {sampleRows.length > 0 && (
+                  <div>
+                    <h4 style={{ margin: '0 0 0.65rem 0', fontSize: '0.92rem', fontWeight: 700 }}>
+                      Sample Data Preview (first {sampleRows.length} rows)
+                    </h4>
+                    <div className="table-wrapper" style={{ border: '1px solid var(--border-color)', borderRadius: 'var(--border-radius-sm)', overflowX: 'auto' }}>
+                      <table className="data-table" style={{ width: '100%' }}>
+                        <thead>
+                          <tr>
+                            {previewColumns.map((col) => (
+                              <th key={col}>
+                                <div>{col}</div>
+                                <div style={{ fontSize: '0.68rem', fontWeight: 500, color: 'var(--color-accent)', textTransform: 'none' }}>
+                                  {columnMapping[col] ? `→ ${columnMapping[col]}` : 'Skipped'}
+                                </div>
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {sampleRows.map((row, rIdx) => (
+                            <tr key={rIdx}>
+                              {previewColumns.map((col) => (
+                                <td key={col} className="tabular-nums" style={{ fontSize: '0.82rem' }}>
+                                  {Array.isArray(row)
+                                    ? String(row[previewColumns.indexOf(col)] ?? '—')
+                                    : String(row?.[col] ?? '—')}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                {/* Import Mode Selector */}
+                <div style={{ padding: '1rem', backgroundColor: 'var(--bg-main)', borderRadius: 'var(--border-radius-md)', border: '1px solid var(--border-color)' }}>
+                  <h4 style={{ margin: '0 0 0.65rem 0', fontSize: '0.9rem', fontWeight: 700 }}>Import Mode</h4>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '0.75rem' }}>
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '0.6rem',
+                        padding: '0.75rem',
+                        borderRadius: 'var(--border-radius-sm)',
+                        border: importMode === 'merge' ? '1.5px solid var(--color-accent)' : '1px solid var(--border-color)',
+                        backgroundColor: importMode === 'merge' ? 'var(--color-accent-light)' : 'var(--bg-surface)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="radio"
+                        name="importMode"
+                        value="merge"
+                        checked={importMode === 'merge'}
+                        onChange={() => setImportMode('merge')}
+                        style={{ marginTop: '0.2rem' }}
+                      />
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '0.85rem' }}>Merge / Upsert (Recommended)</div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                          Updates matching periods (YYYY-MM) or products and preserves older records.
+                        </div>
+                      </div>
+                    </label>
+                    <label
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '0.6rem',
+                        padding: '0.75rem',
+                        borderRadius: 'var(--border-radius-sm)',
+                        border: importMode === 'replace' ? '1.5px solid var(--color-danger)' : '1px solid var(--border-color)',
+                        backgroundColor: importMode === 'replace' ? 'var(--color-danger-light)' : 'var(--bg-surface)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="radio"
+                        name="importMode"
+                        value="replace"
+                        checked={importMode === 'replace'}
+                        onChange={() => setImportMode('replace')}
+                        style={{ marginTop: '0.2rem' }}
+                      />
+                      <div>
+                        <div style={{ fontWeight: 700, fontSize: '0.85rem' }}>Replace Existing Data</div>
+                        <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)' }}>
+                          Clears existing imported dataset of this type and replaces it with this file.
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem' }}>
+                  <button type="button" className="btn btn-outline" onClick={handleResetUpload} disabled={importLoading}>
+                    Cancel
+                  </button>
+                  <button type="button" className="btn btn-primary" onClick={handleConfirmImport} disabled={importLoading}>
+                    <CheckCircle size={15} /> {importLoading ? 'Importing...' : 'Confirm & Import Data'}
+                  </button>
+                </div>
               </div>
-              <div style={{ paddingLeft: '1.5rem' }}>
-                <span style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-main)', display: 'block', marginBottom: '0.75rem' }}>Product & Service Template:</span>
-                <ul style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', paddingLeft: '1.25rem', margin: 0, lineHeight: 1.8 }}>
-                  <li><strong>Product</strong> (e.g., Latte)</li>
-                  <li><strong>Units</strong> (e.g., 1200)</li>
-                  <li><strong>Revenue</strong> (e.g., 90000)</li>
-                </ul>
+            )}
+
+            {/* Step 3: Import Summary */}
+            {importResult && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+                <div className="alert alert-success" style={{ display: 'flex', alignItems: 'center', gap: '0.6rem' }}>
+                  <CheckCircle size={18} />
+                  <span>
+                    {importResult.message || `${selectedFile?.name} imported successfully (${importResult.import_mode || importMode} mode).`}
+                  </span>
+                </div>
+
+                <div style={{ padding: '1.25rem', backgroundColor: 'var(--bg-main)', borderRadius: 'var(--border-radius-md)', border: '1px solid var(--border-color)' }}>
+                  <h4 style={{ margin: '0 0 1rem 0', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                    <Sparkles size={17} style={{ color: 'var(--color-accent)' }} /> Import Quality Report
+                  </h4>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', marginBottom: '1.25rem' }}>
+                    <span className="badge badge-primary" style={{ fontSize: '0.85rem', padding: '0.35rem 0.75rem' }}>
+                      Quality Score: {importResult.quality_score || 'A'}
+                    </span>
+                    <span style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }} className="tabular-nums">
+                      <strong>{importResult.records_count ?? 0}</strong> financial periods •{' '}
+                      <strong>{importResult.products_count ?? 0}</strong> products processed
+                    </span>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>
+                    <div style={{ backgroundColor: 'var(--bg-surface)', padding: '0.9rem', borderRadius: 'var(--border-radius-sm)', border: '1px solid var(--border-color)' }}>
+                      <h5 style={{ color: 'var(--color-success)', margin: '0 0 0.5rem 0', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                        <CheckCircle size={15} /> Strengths
+                      </h5>
+                      <ul style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', paddingLeft: '1.2rem', margin: 0, lineHeight: 1.6 }}>
+                        {(importResult.strong_points || ['Canonical date parsing applied', 'No negative anomalies']).map((pt, i) => (
+                          <li key={i}>{pt}</li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div style={{ backgroundColor: 'var(--bg-surface)', padding: '0.9rem', borderRadius: 'var(--border-radius-sm)', border: '1px solid var(--border-color)' }}>
+                      <h5 style={{ color: 'var(--color-warning)', margin: '0 0 0.5rem 0', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                        <AlertTriangle size={15} /> Observations
+                      </h5>
+                      <ul style={{ fontSize: '0.83rem', color: 'var(--text-secondary)', paddingLeft: '1.2rem', margin: 0, lineHeight: 1.6 }}>
+                        {(importResult.missing_points?.length ? importResult.missing_points : ['No structural gaps flagged']).map((pt, i) => (
+                          <li key={i}>{pt}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </div>
+
+                <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', flexWrap: 'wrap' }}>
+                  <button type="button" className="btn btn-outline" onClick={handleResetUpload}>
+                    Import Another File
+                  </button>
+                  <button type="button" className="btn btn-primary" onClick={() => navigate('/app/dashboard')}>
+                    Go to Dashboard <ArrowRight size={15} />
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
           </div>
-        </>
-      ) : (
-        <ManualDataEntry 
-          token={token}
-          apiBase={apiBase}
-          onSaveSuccess={onUploadSuccess}
-        />
-      )}
+        ) : (
+          <ManualDataEntry
+            currency={currency}
+            onSaveSuccess={async () => {
+              if (fetchData) await fetchData();
+            }}
+          />
+        )}
+      </div>
     </div>
   );
 }
