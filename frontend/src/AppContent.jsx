@@ -1,54 +1,44 @@
-import React, { useState } from 'react';
-import { Routes, Route, Navigate, useOutletContext } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './context/AuthContext';
+import { useLanguage } from './context/LanguageContext';
 
 import LandingPage from './pages/LandingPage';
-import Dashboard from './pages/Dashboard';
-import UploadCenter from './pages/UploadCenter';
-import Reports from './pages/Reports';
 import ProfileSettings from './pages/ProfileSettings';
 import AuthModal from './components/AuthModal';
-import PersonnelManager from './pages/PersonnelManager';
-import MenuManager from './pages/MenuManager';
 import SidebarLayout from './components/SidebarLayout';
-import ScenarioAnalysis from './components/ScenarioAnalysis';
 
 import './App.css';
 
-const scenarioPageModules = import.meta.glob('./pages/ScenariosPage.jsx', { eager: true });
-const ScenariosPage = scenarioPageModules['./pages/ScenariosPage.jsx']?.default || null;
+const pageModules = import.meta.glob('./pages/*.jsx', { eager: true });
+const Dashboard = pageModules['./pages/Dashboard.jsx']?.default;
+const UploadCenter = pageModules['./pages/UploadCenter.jsx']?.default;
+const ScenariosPage = pageModules['./pages/ScenariosPage.jsx']?.default;
 
-function ScenariosRoute() {
-  const context = useOutletContext() || {};
-  if (ScenariosPage) {
-    return <ScenariosPage />;
-  }
+function PageFallback({ title }) {
+  const { t } = useLanguage();
   return (
     <div className="page-container">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">What-If Simulator</h1>
-          <p className="page-subtitle">
-            Model cost reductions, price adjustments, hiring plans, and profit targets before committing.
-          </p>
-        </div>
-      </div>
-      <div className="card">
-        <ScenarioAnalysis
-          financialRecords={context.financialRecords || []}
-          topProducts={context.topProducts || []}
-          currency={context.currency || 'USD'}
-        />
+      <div className="empty-state">
+        <h2 className="card-title">{title}</h2>
+        <p className="text-muted">{t('common.loading')}</p>
       </div>
     </div>
   );
 }
 
 function AppContent() {
-  const { isAuthenticated, loading } = useAuth();
+  const { isAuthenticated, loading, user } = useAuth();
+  const { setLang, t } = useLanguage();
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState('login');
+
+  useEffect(() => {
+    if (isAuthenticated && user?.language) {
+      setLang(user.language);
+    }
+  }, [isAuthenticated, user?.language, setLang]);
 
   const handleOpenAuth = (mode = 'login') => {
     setAuthModalMode(mode);
@@ -70,7 +60,7 @@ function AppContent() {
         }}
       >
         <div className="logo-icon-box">I</div>
-        <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>Loading workspace...</span>
+        <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>{t('common.loading')}</span>
       </div>
     );
   }
@@ -94,16 +84,23 @@ function AppContent() {
   return (
     <Routes>
       <Route path="/app" element={<SidebarLayout />}>
-        <Route path="dashboard" element={<Dashboard />} />
-        <Route path="upload" element={<UploadCenter />} />
-        <Route path="scenarios" element={<ScenariosRoute />} />
-        <Route path="menu" element={<MenuManager />} />
-        <Route path="personnel" element={<PersonnelManager />} />
-        <Route path="reports" element={<Reports />} />
+        <Route
+          path="overview"
+          element={Dashboard ? <Dashboard /> : <PageFallback title={t('nav.overview')} />}
+        />
+        <Route
+          path="ledger"
+          element={UploadCenter ? <UploadCenter /> : <PageFallback title={t('nav.ledger')} />}
+        />
+        <Route
+          path="simulator"
+          element={ScenariosPage ? <ScenariosPage /> : <PageFallback title={t('nav.simulator')} />}
+        />
         <Route path="settings" element={<ProfileSettings />} />
-        <Route index element={<Navigate to="/app/dashboard" replace />} />
+        <Route path="dashboard" element={<Navigate to="/app/overview" replace />} />
+        <Route index element={<Navigate to="/app/overview" replace />} />
       </Route>
-      <Route path="*" element={<Navigate to="/app/dashboard" replace />} />
+      <Route path="*" element={<Navigate to="/app/overview" replace />} />
     </Routes>
   );
 }
