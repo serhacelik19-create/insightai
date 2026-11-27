@@ -5,13 +5,6 @@ const ThemeContext = createContext(null);
 const getInitialTheme = () => {
   const saved = localStorage.getItem('theme');
   if (saved === 'light' || saved === 'dark') return saved;
-  if (
-    typeof window !== 'undefined' &&
-    window.matchMedia &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches
-  ) {
-    return 'dark';
-  }
   return 'light';
 };
 

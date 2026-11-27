@@ -9,6 +9,7 @@ const DEFAULT_USER = {
   businessType: 'general',
   currency: 'USD',
   cashBalance: 0,
+  language: 'en',
 };
 
 const readStoredUser = () => ({
@@ -17,18 +18,29 @@ const readStoredUser = () => ({
   businessType: localStorage.getItem('business_type') || DEFAULT_USER.businessType,
   currency: localStorage.getItem('business_currency') || DEFAULT_USER.currency,
   cashBalance: Number(localStorage.getItem('business_cash_balance') || 0),
+  language: localStorage.getItem('insightai_lang') === 'tr' ? 'tr' : 'en',
 });
 
 const persistUser = (userObj) => {
   if (userObj.email !== undefined) localStorage.setItem('user_email', userObj.email || '');
-  if (userObj.businessName !== undefined) localStorage.setItem('business_name', userObj.businessName || DEFAULT_USER.businessName);
-  if (userObj.businessType !== undefined) localStorage.setItem('business_type', userObj.businessType || DEFAULT_USER.businessType);
-  if (userObj.currency !== undefined) localStorage.setItem('business_currency', userObj.currency || DEFAULT_USER.currency);
-  if (userObj.cashBalance !== undefined) localStorage.setItem('business_cash_balance', String(Number(userObj.cashBalance) || 0));
+  if (userObj.businessName !== undefined) {
+    localStorage.setItem('business_name', userObj.businessName || DEFAULT_USER.businessName);
+  }
+  if (userObj.businessType !== undefined) {
+    localStorage.setItem('business_type', userObj.businessType || DEFAULT_USER.businessType);
+  }
+  if (userObj.currency !== undefined) {
+    localStorage.setItem('business_currency', userObj.currency || DEFAULT_USER.currency);
+  }
+  if (userObj.cashBalance !== undefined) {
+    localStorage.setItem('business_cash_balance', String(Number(userObj.cashBalance) || 0));
+  }
+  if (userObj.language !== undefined) {
+    localStorage.setItem('insightai_lang', userObj.language === 'tr' ? 'tr' : 'en');
+  }
 };
 
 const clearStoredUser = () => {
-  localStorage.removeItem('onboarding_complete');
   localStorage.removeItem('user_email');
   localStorage.removeItem('business_name');
   localStorage.removeItem('business_type');
@@ -42,6 +54,7 @@ const mapBackendUser = (raw = {}) => ({
   businessType: raw.business_type || DEFAULT_USER.businessType,
   currency: raw.currency || DEFAULT_USER.currency,
   cashBalance: Number(raw.cash_balance ?? 0),
+  language: raw.language === 'tr' ? 'tr' : 'en',
 });
 
 export const AuthProvider = ({ children }) => {
@@ -105,7 +118,15 @@ export const AuthProvider = ({ children }) => {
   }, []);
 
   const register = useCallback(
-    async (email, password, businessName, businessType, currency = 'USD', cashBalance = 0) => {
+    async (
+      email,
+      password,
+      businessName,
+      businessType,
+      currency = 'USD',
+      cashBalance = 0,
+      language = 'en'
+    ) => {
       setLoading(true);
       try {
         return await api.register(
@@ -114,7 +135,8 @@ export const AuthProvider = ({ children }) => {
           businessName,
           businessType,
           currency,
-          cashBalance
+          cashBalance,
+          language
         );
       } finally {
         setLoading(false);
@@ -124,7 +146,7 @@ export const AuthProvider = ({ children }) => {
   );
 
   const updateProfileState = useCallback(
-    (businessNameOrObj, businessType, email, currency, cashBalance) => {
+    (businessNameOrObj, businessType, email, currency, cashBalance, language) => {
       setUser((prev) => {
         const updates =
           typeof businessNameOrObj === 'object' && businessNameOrObj !== null
@@ -144,16 +166,19 @@ export const AuthProvider = ({ children }) => {
                 ...(businessNameOrObj.cashBalance !== undefined
                   ? { cashBalance: Number(businessNameOrObj.cashBalance) || 0 }
                   : {}),
+                ...(businessNameOrObj.language !== undefined
+                  ? { language: businessNameOrObj.language === 'tr' ? 'tr' : 'en' }
+                  : {}),
               }
             : {
                 ...(businessNameOrObj !== undefined ? { businessName: businessNameOrObj } : {}),
                 ...(businessType !== undefined ? { businessType } : {}),
                 ...(email !== undefined ? { email } : {}),
                 ...(currency !== undefined ? { currency } : {}),
-                ...(cashBalance !== undefined
-                  ? { cashBalance: Number(cashBalance) || 0 }
-                  : {}),
+                ...(cashBalance !== undefined ? { cashBalance: Number(cashBalance) || 0 } : {}),
+                ...(language !== undefined ? { language: language === 'tr' ? 'tr' : 'en' } : {}),
               };
+
         const next = { ...prev, ...updates };
         persistUser(next);
         return next;

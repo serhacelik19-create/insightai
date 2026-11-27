@@ -1,24 +1,29 @@
 import React, { useState, useEffect } from 'react';
 import { X } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 
 function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
   const { login, register } = useAuth();
+  const { lang, setLang, t } = useLanguage();
+
   const [authMode, setAuthMode] = useState(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [businessName, setBusinessName] = useState('');
   const [businessType, setBusinessType] = useState('general');
   const [currency, setCurrency] = useState('USD');
+  const [preferredLang, setPreferredLang] = useState(lang);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setAuthMode(initialMode || 'login');
+      setPreferredLang(lang);
       setError('');
     }
-  }, [isOpen, initialMode]);
+  }, [isOpen, initialMode, lang]);
 
   if (!isOpen) return null;
 
@@ -30,7 +35,8 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
     try {
       if (authMode === 'register') {
         const cleanName = businessName.trim() || 'My Business';
-        await register(email, password, cleanName, businessType, currency, 0);
+        await register(email, password, cleanName, businessType, currency, 0, preferredLang);
+        setLang(preferredLang);
         await login(email, password);
         onClose();
       } else {
@@ -38,7 +44,7 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
         onClose();
       }
     } catch (err) {
-      setError(err.message || 'Authentication failed. Please check your details.');
+      setError(err.message || t('auth.errorFallback'));
     } finally {
       setLoading(false);
     }
@@ -51,25 +57,23 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
           style={{
             display: 'flex',
             justifyContent: 'space-between',
-            alignItems: 'center',
+            alignItems: 'flex-start',
             marginBottom: '1.25rem',
           }}
         >
           <div>
-            <h3 style={{ fontSize: '1.2rem', fontWeight: 800 }}>
-              {authMode === 'login' ? 'Sign In to InsightAI' : 'Create Business Workspace'}
+            <h3 style={{ fontSize: '1.15rem', fontWeight: 700 }}>
+              {authMode === 'login' ? t('auth.signInTitle') : t('auth.registerTitle')}
             </h3>
             <p className="text-muted" style={{ fontSize: '0.82rem', marginTop: '0.2rem' }}>
-              {authMode === 'login'
-                ? 'Access your financial ledger and analytics.'
-                : 'Set up your isolated SME workspace in seconds.'}
+              {authMode === 'login' ? t('auth.signInSubtitle') : t('auth.registerSubtitle')}
             </p>
           </div>
           <button
             type="button"
             className="close-chat-btn"
             onClick={onClose}
-            aria-label="Close modal"
+            aria-label={t('common.close')}
           >
             <X size={18} />
           </button>
@@ -86,13 +90,13 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
             <>
               <div className="form-group">
                 <label className="form-label" htmlFor="auth-business-name">
-                  Business Name
+                  {t('auth.businessName')}
                 </label>
                 <input
                   id="auth-business-name"
                   type="text"
                   className="form-input"
-                  placeholder="e.g., Harbor Cafe or Acme Retail"
+                  placeholder={t('auth.businessPlaceholder')}
                   value={businessName}
                   onChange={(e) => setBusinessName(e.target.value)}
                   required
@@ -102,7 +106,7 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
               <div className="form-grid">
                 <div className="form-group">
                   <label className="form-label" htmlFor="auth-industry">
-                    Industry
+                    {t('auth.industry')}
                   </label>
                   <select
                     id="auth-industry"
@@ -110,16 +114,16 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
                     value={businessType}
                     onChange={(e) => setBusinessType(e.target.value)}
                   >
-                    <option value="general">General Retail</option>
-                    <option value="restaurant">Restaurant &amp; Cafe</option>
-                    <option value="ecommerce">E-Commerce Store</option>
-                    <option value="b2b">B2B / SaaS</option>
+                    <option value="general">{t('common.industries.general')}</option>
+                    <option value="restaurant">{t('common.industries.restaurant')}</option>
+                    <option value="ecommerce">{t('common.industries.ecommerce')}</option>
+                    <option value="b2b">{t('common.industries.b2b')}</option>
                   </select>
                 </div>
 
                 <div className="form-group">
                   <label className="form-label" htmlFor="auth-currency">
-                    Reporting Currency
+                    {t('auth.currency')}
                   </label>
                   <select
                     id="auth-currency"
@@ -127,24 +131,39 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
                     value={currency}
                     onChange={(e) => setCurrency(e.target.value)}
                   >
-                    <option value="USD">USD ($)</option>
-                    <option value="TRY">TRY (₺)</option>
-                    <option value="EUR">EUR (€)</option>
+                    <option value="USD">{t('common.currencies.USD')}</option>
+                    <option value="TRY">{t('common.currencies.TRY')}</option>
+                    <option value="EUR">{t('common.currencies.EUR')}</option>
                   </select>
                 </div>
+              </div>
+
+              <div className="form-group">
+                <label className="form-label" htmlFor="auth-language">
+                  {t('auth.language')}
+                </label>
+                <select
+                  id="auth-language"
+                  className="select-input"
+                  value={preferredLang}
+                  onChange={(e) => setPreferredLang(e.target.value)}
+                >
+                  <option value="en">English (EN)</option>
+                  <option value="tr">Türkçe (TR)</option>
+                </select>
               </div>
             </>
           )}
 
           <div className="form-group">
             <label className="form-label" htmlFor="auth-email">
-              Work Email
+              {t('auth.email')}
             </label>
             <input
               id="auth-email"
               type="email"
               className="form-input"
-              placeholder="name@company.com"
+              placeholder={t('auth.emailPlaceholder')}
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               required
@@ -153,13 +172,13 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
 
           <div className="form-group">
             <label className="form-label" htmlFor="auth-password">
-              Password
+              {t('auth.password')}
             </label>
             <input
               id="auth-password"
               type="password"
               className="form-input"
-              placeholder="Minimum 6 characters"
+              placeholder={t('auth.passwordPlaceholder')}
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required
@@ -174,10 +193,10 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
             disabled={loading}
           >
             {loading
-              ? 'Please wait...'
+              ? t('auth.pleaseWait')
               : authMode === 'login'
-                ? 'Sign In'
-                : 'Create Workspace'}
+                ? t('auth.submitLogin')
+                : t('auth.submitRegister')}
           </button>
 
           <div
@@ -190,44 +209,32 @@ function AuthModal({ isOpen, onClose, initialMode = 'login' }) {
           >
             {authMode === 'login' ? (
               <>
-                New to InsightAI?{' '}
+                {t('auth.newToInsight')}{' '}
                 <button
                   type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '0.1rem 0.35rem', color: 'var(--accent)' }}
                   onClick={() => {
                     setError('');
                     setAuthMode('register');
                   }}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--color-accent)',
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                    fontSize: '0.84rem',
-                  }}
                 >
-                  Create an account
+                  {t('auth.switchRegister')}
                 </button>
               </>
             ) : (
               <>
-                Already have an account?{' '}
+                {t('auth.alreadyHaveAccount')}{' '}
                 <button
                   type="button"
+                  className="btn btn-ghost btn-sm"
+                  style={{ padding: '0.1rem 0.35rem', color: 'var(--accent)' }}
                   onClick={() => {
                     setError('');
                     setAuthMode('login');
                   }}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--color-accent)',
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                    fontSize: '0.84rem',
-                  }}
                 >
-                  Sign in
+                  {t('auth.switchLogin')}
                 </button>
               </>
             )}

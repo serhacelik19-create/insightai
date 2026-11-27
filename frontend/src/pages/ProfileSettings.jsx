@@ -2,11 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { CheckCircle2, AlertCircle, Building2, KeyRound } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
 import { api } from '../services/api';
 import { getCurrencySymbol, formatCurrency } from '../utils/format';
 
 function ProfileSettings() {
   const { user, updateProfileState } = useAuth();
+  const { lang, setLang, t } = useLanguage();
   const outlet = useOutletContext() || {};
   const { fetchData } = outlet;
 
@@ -14,6 +16,7 @@ function ProfileSettings() {
   const [businessType, setBusinessType] = useState(user?.businessType || 'general');
   const [currency, setCurrency] = useState(user?.currency || 'USD');
   const [cashBalance, setCashBalance] = useState(String(user?.cashBalance ?? 0));
+  const [language, setLanguage] = useState(user?.language || lang || 'en');
 
   const [userEmail, setUserEmail] = useState(user?.email || '');
   const [password, setPassword] = useState('');
@@ -29,10 +32,11 @@ function ProfileSettings() {
     setBusinessType(user?.businessType || 'general');
     setCurrency(user?.currency || 'USD');
     setCashBalance(String(user?.cashBalance ?? 0));
+    setLanguage(user?.language || lang || 'en');
     if (user?.email) {
       setUserEmail(user.email);
     }
-  }, [user]);
+  }, [user, lang]);
 
   const handleSaveProfile = async (e) => {
     e.preventDefault();
@@ -46,13 +50,16 @@ function ProfileSettings() {
         business_type: businessType,
         currency,
         cash_balance: numericCash,
+        language,
       });
 
+      setLang(language);
       updateProfileState({
         businessName: businessName.trim(),
         businessType,
         currency,
         cashBalance: numericCash,
+        language,
       });
 
       if (typeof fetchData === 'function') {
@@ -61,13 +68,13 @@ function ProfileSettings() {
 
       setProfileStatus({
         type: 'success',
-        text: 'Business profile, currency, and cash balance updated.',
+        text: t('settings.profileSaved'),
       });
       setTimeout(() => setProfileStatus(null), 4000);
     } catch (err) {
       setProfileStatus({
         type: 'danger',
-        text: err.message || 'Failed to update business settings.',
+        text: err.message || t('settings.profileError'),
       });
     } finally {
       setProfileLoading(false);
@@ -85,13 +92,13 @@ function ProfileSettings() {
       setPassword('');
       setCredStatus({
         type: 'success',
-        text: 'Account credentials updated successfully.',
+        text: t('settings.credentialsSaved'),
       });
       setTimeout(() => setCredStatus(null), 4000);
     } catch (err) {
       setCredStatus({
         type: 'danger',
-        text: err.message || 'Failed to update credentials.',
+        text: err.message || t('settings.credentialsError'),
       });
     } finally {
       setCredLoading(false);
@@ -99,30 +106,26 @@ function ProfileSettings() {
   };
 
   return (
-    <div className="page-container" style={{ maxWidth: '880px' }}>
+    <div className="page-container" style={{ maxWidth: '860px' }}>
       <div className="page-header">
         <div>
-          <h1 className="page-title">Settings</h1>
-          <p className="page-subtitle">
-            Manage your business profile, reporting currency, cash baseline, and account security.
-          </p>
+          <h1 className="page-title">{t('settings.title')}</h1>
+          <p className="page-subtitle">{t('settings.subtitle')}</p>
         </div>
         <span className="badge badge-neutral tabular-nums">
-          Active Baseline: {formatCurrency(Number(cashBalance) || 0, currency)}
+          {t('settings.activeBaseline')}: {formatCurrency(Number(cashBalance) || 0, currency)}
         </span>
       </div>
 
       <section className="card">
         <div className="card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
             <div className="kpi-icon primary">
               <Building2 size={16} />
             </div>
             <div>
-              <h2 className="card-title">Business Profile &amp; Financial Baseline</h2>
-              <p className="card-subtitle">
-                Industry selection calibrates benchmarks and menu tools; cash balance drives runway calculations.
-              </p>
+              <h2 className="card-title">{t('settings.profileSectionTitle')}</h2>
+              <p className="card-subtitle">{t('settings.profileSectionSubtitle')}</p>
             </div>
           </div>
         </div>
@@ -131,7 +134,7 @@ function ProfileSettings() {
           <div className="form-grid">
             <div className="form-group">
               <label className="form-label" htmlFor="b_name">
-                Business Name
+                {t('settings.businessName')}
               </label>
               <input
                 type="text"
@@ -139,14 +142,13 @@ function ProfileSettings() {
                 className="form-input"
                 value={businessName}
                 onChange={(e) => setBusinessName(e.target.value)}
-                placeholder="e.g., Harbor Cafe"
                 required
               />
             </div>
 
             <div className="form-group">
               <label className="form-label" htmlFor="b_type">
-                Industry Sector
+                {t('settings.industry')}
               </label>
               <select
                 id="b_type"
@@ -154,16 +156,16 @@ function ProfileSettings() {
                 value={businessType}
                 onChange={(e) => setBusinessType(e.target.value)}
               >
-                <option value="general">General Retail</option>
-                <option value="restaurant">Restaurant &amp; Cafe</option>
-                <option value="ecommerce">E-Commerce</option>
-                <option value="b2b">B2B / SaaS</option>
+                <option value="general">{t('common.industries.general')}</option>
+                <option value="restaurant">{t('common.industries.restaurant')}</option>
+                <option value="ecommerce">{t('common.industries.ecommerce')}</option>
+                <option value="b2b">{t('common.industries.b2b')}</option>
               </select>
             </div>
 
             <div className="form-group">
               <label className="form-label" htmlFor="b_currency">
-                Reporting Currency
+                {t('settings.currency')}
               </label>
               <select
                 id="b_currency"
@@ -171,18 +173,16 @@ function ProfileSettings() {
                 value={currency}
                 onChange={(e) => setCurrency(e.target.value)}
               >
-                <option value="USD">USD ($) — US Dollar</option>
-                <option value="TRY">TRY (₺) — Turkish Lira</option>
-                <option value="EUR">EUR (€) — Euro</option>
+                <option value="USD">{t('common.currencies.USD')}</option>
+                <option value="TRY">{t('common.currencies.TRY')}</option>
+                <option value="EUR">{t('common.currencies.EUR')}</option>
               </select>
-              <span className="form-hint">
-                Formats all figures across dashboards, reports, and simulators.
-              </span>
+              <span className="form-hint">{t('settings.currencyHint')}</span>
             </div>
 
             <div className="form-group">
               <label className="form-label" htmlFor="b_cash_balance">
-                Current Cash Balance
+                {t('settings.cashBalance')}
               </label>
               <div className="input-with-prefix">
                 <span className="input-prefix">{getCurrencySymbol(currency)}</span>
@@ -194,33 +194,42 @@ function ProfileSettings() {
                   className="form-input tabular-nums"
                   value={cashBalance}
                   onChange={(e) => setCashBalance(e.target.value)}
-                  placeholder="0"
                 />
               </div>
-              <span className="form-hint">
-                Cash on hand used to compute monthly cash runway against net burn.
-              </span>
+              <span className="form-hint">{t('settings.cashHint')}</span>
+            </div>
+
+            <div className="form-group">
+              <label className="form-label" htmlFor="b_language">
+                {t('settings.language')}
+              </label>
+              <select
+                id="b_language"
+                className="select-input"
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+              >
+                <option value="en">English (EN)</option>
+                <option value="tr">Türkçe (TR)</option>
+              </select>
+              <span className="form-hint">{t('settings.languageHint')}</span>
             </div>
           </div>
 
           {profileStatus && (
-            <div className={`alert ${profileStatus.type === 'success' ? 'alert-success' : 'alert-danger'}`}>
+            <div className={`alert alert-${profileStatus.type}`}>
               {profileStatus.type === 'success' ? (
-                <CheckCircle2 size={17} className="text-success" />
+                <CheckCircle2 size={16} />
               ) : (
-                <AlertCircle size={17} className="text-danger" />
+                <AlertCircle size={16} />
               )}
               <span>{profileStatus.text}</span>
             </div>
           )}
 
           <div>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={profileLoading}
-            >
-              {profileLoading ? 'Saving Changes...' : 'Save Business Profile'}
+            <button type="submit" className="btn btn-primary" disabled={profileLoading}>
+              {profileLoading ? t('settings.saving') : t('settings.saveProfile')}
             </button>
           </div>
         </form>
@@ -228,15 +237,13 @@ function ProfileSettings() {
 
       <section className="card">
         <div className="card-header">
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.65rem' }}>
-            <div className="kpi-icon accent">
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.7rem' }}>
+            <div className="kpi-icon">
               <KeyRound size={16} />
             </div>
             <div>
-              <h2 className="card-title">Login Credentials</h2>
-              <p className="card-subtitle">
-                Update your sign-in email address or set a new password.
-              </p>
+              <h2 className="card-title">{t('settings.credentialsTitle')}</h2>
+              <p className="card-subtitle">{t('settings.credentialsSubtitle')}</p>
             </div>
           </div>
         </div>
@@ -244,54 +251,49 @@ function ProfileSettings() {
         <form className="settings-form" onSubmit={handleSaveCredentials}>
           <div className="form-grid">
             <div className="form-group">
-              <label className="form-label" htmlFor="email">
-                Email Address
+              <label className="form-label" htmlFor="u_email">
+                {t('settings.email')}
               </label>
               <input
                 type="email"
-                id="email"
+                id="u_email"
                 className="form-input"
                 value={userEmail}
                 onChange={(e) => setUserEmail(e.target.value)}
-                placeholder="name@company.com"
                 required
               />
             </div>
 
             <div className="form-group">
-              <label className="form-label" htmlFor="password">
-                New Password
+              <label className="form-label" htmlFor="u_pass">
+                {t('settings.newPassword')}
               </label>
               <input
                 type="password"
-                id="password"
+                id="u_pass"
                 className="form-input"
+                placeholder={t('settings.passwordPlaceholder')}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="Leave blank to keep current password"
                 minLength={6}
               />
             </div>
           </div>
 
           {credStatus && (
-            <div className={`alert ${credStatus.type === 'success' ? 'alert-success' : 'alert-danger'}`}>
+            <div className={`alert alert-${credStatus.type}`}>
               {credStatus.type === 'success' ? (
-                <CheckCircle2 size={17} className="text-success" />
+                <CheckCircle2 size={16} />
               ) : (
-                <AlertCircle size={17} className="text-danger" />
+                <AlertCircle size={16} />
               )}
               <span>{credStatus.text}</span>
             </div>
           )}
 
           <div>
-            <button
-              type="submit"
-              className="btn btn-primary"
-              disabled={credLoading}
-            >
-              {credLoading ? 'Updating...' : 'Update Credentials'}
+            <button type="submit" className="btn btn-secondary" disabled={credLoading}>
+              {credLoading ? t('settings.saving') : t('settings.saveCredentials')}
             </button>
           </div>
         </form>

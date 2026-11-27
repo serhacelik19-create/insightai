@@ -72,11 +72,12 @@ export const formatCompactNumber = (value, currency = null, options = {}) => {
 /**
  * Format a plain number with locale grouping.
  */
-export const formatNumber = (value, decimals = 0) => {
+export const formatNumber = (value, decimals = 0, lang = 'en') => {
   if (value === null || value === undefined || Number.isNaN(Number(value))) {
     return '0';
   }
-  return new Intl.NumberFormat('en-US', {
+  const locale = lang === 'tr' ? 'tr-TR' : 'en-US';
+  return new Intl.NumberFormat(locale, {
     minimumFractionDigits: decimals,
     maximumFractionDigits: decimals,
   }).format(Number(value));
@@ -95,21 +96,27 @@ export const formatPercent = (value, decimals = 1, options = {}) => {
   return `${prefix}${num.toFixed(decimals)}%`;
 };
 
-const MONTH_NAMES_SHORT = [
-  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec',
-];
-
-const MONTH_NAMES_LONG = [
-  'January', 'February', 'March', 'April', 'May', 'June',
-  'July', 'August', 'September', 'October', 'November', 'December',
-];
+const MONTH_NAMES = {
+  en: {
+    short: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'],
+    long: [
+      'January', 'February', 'March', 'April', 'May', 'June',
+      'July', 'August', 'September', 'October', 'November', 'December',
+    ],
+  },
+  tr: {
+    short: ['Oca', 'Şub', 'Mar', 'Nis', 'May', 'Haz', 'Tem', 'Ağu', 'Eyl', 'Eki', 'Kas', 'Ara'],
+    long: [
+      'Ocak', 'Şubat', 'Mart', 'Nisan', 'Mayıs', 'Haziran',
+      'Temmuz', 'Ağustos', 'Eylül', 'Ekim', 'Kasım', 'Aralık',
+    ],
+  },
+};
 
 /**
- * Format canonical YYYY-MM period strings for display.
- * style: 'short' -> "Jan 2026", 'long' -> "January 2026", 'iso' -> "2026-01"
+ * Format canonical YYYY-MM period strings for display in EN or TR.
  */
-export const formatPeriod = (dateStr, style = 'short') => {
+export const formatPeriod = (dateStr, style = 'short', lang = 'en') => {
   if (!dateStr) return '—';
   const raw = String(dateStr).trim();
   const match = raw.match(/^(\d{4})-(\d{2})$/);
@@ -120,6 +127,7 @@ export const formatPeriod = (dateStr, style = 'short') => {
   if (monthIdx < 0 || monthIdx > 11) return raw;
 
   if (style === 'iso') return raw;
-  if (style === 'long') return `${MONTH_NAMES_LONG[monthIdx]} ${year}`;
-  return `${MONTH_NAMES_SHORT[monthIdx]} ${year}`;
+  const dict = MONTH_NAMES[lang === 'tr' ? 'tr' : 'en'];
+  const list = style === 'long' ? dict.long : dict.short;
+  return `${list[monthIdx]} ${year}`;
 };

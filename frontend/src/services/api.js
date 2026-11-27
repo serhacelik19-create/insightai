@@ -11,7 +11,6 @@ const getHeaders = (isMultipart = false) => {
 const handleResponse = async (response) => {
   if (!response.ok) {
     if (response.status === 401) {
-      localStorage.removeItem('onboarding_complete');
       window.dispatchEvent(new Event('auth-error'));
     }
     const errorData = await response.json().catch(() => ({}));
@@ -44,7 +43,8 @@ export const api = {
     businessName,
     businessType,
     currency = 'USD',
-    cashBalance = 0
+    cashBalance = 0,
+    language = 'en'
   ) =>
     request('/api/auth/register', {
       method: 'POST',
@@ -55,6 +55,7 @@ export const api = {
         business_type: businessType,
         currency,
         cash_balance: Number(cashBalance) || 0,
+        language: language === 'tr' ? 'tr' : 'en',
       }),
     }),
 
@@ -74,7 +75,7 @@ export const api = {
   // Profile
   getProfile: () => request('/api/profile'),
 
-  updateProfile: (payloadOrName, businessType, currency, cashBalance) => {
+  updateProfile: (payloadOrName, businessType, currency, cashBalance, language) => {
     const payload =
       typeof payloadOrName === 'object' && payloadOrName !== null
         ? payloadOrName
@@ -85,6 +86,7 @@ export const api = {
             ...(cashBalance !== undefined
               ? { cash_balance: Number(cashBalance) || 0 }
               : {}),
+            ...(language !== undefined ? { language } : {}),
           };
     return request('/api/profile', {
       method: 'PUT',
@@ -180,110 +182,48 @@ export const api = {
       method: 'POST',
     }),
 
-  // Intelligence, Health, Benchmarks & AI
-  getAnalyticsSummary: () => request('/api/analytics/summary'),
+  exportCsvUrl: () => `${API_BASE}/api/data/export`,
+
+  // Analytics, Benchmarks & AI
+  getAnalyticsSummary: (lang = 'en') =>
+    request(`/api/analytics/summary?lang=${encodeURIComponent(lang === 'tr' ? 'tr' : 'en')}`),
 
   getHealthScore: () => request('/api/health'),
 
   getBenchmark: (businessType) => request(`/api/benchmark/${businessType}`),
 
-  analyze: (force = false) =>
-    request(`/api/analyze?force=${Boolean(force)}`, {
+  analyze: (force = false, lang = 'en') =>
+    request(
+      `/api/analyze?force=${Boolean(force)}&lang=${encodeURIComponent(lang === 'tr' ? 'tr' : 'en')}`,
+      {
+        method: 'POST',
+      }
+    ),
+
+  runScenario: ({ scenarioType, params = {}, lang = 'en' }) =>
+    request('/api/scenario', {
       method: 'POST',
+      body: JSON.stringify({
+        scenario_type: scenarioType,
+        params,
+        lang: lang === 'tr' ? 'tr' : 'en',
+      }),
     }),
 
   // Chat
   getChatHistory: () => request('/api/chat/history'),
 
-  sendChatMessage: (message, systemPrompt = '') =>
+  sendChatMessage: (message, lang = 'en') =>
     request('/api/chat', {
       method: 'POST',
-      body: JSON.stringify({ message, system_prompt: systemPrompt }),
+      body: JSON.stringify({
+        message,
+        lang: lang === 'tr' ? 'tr' : 'en',
+      }),
     }),
 
   clearChat: () =>
     request('/api/chat/clear', {
       method: 'POST',
-    }),
-
-  // Personnel & Payroll
-  getPersonnel: () => request('/api/personnel'),
-
-  getPersonnelSummary: () => request('/api/personnel/summary'),
-
-  createPersonnel: (personnel) =>
-    request('/api/personnel', {
-      method: 'POST',
-      body: JSON.stringify(personnel),
-    }),
-
-  updatePersonnel: (personnelId, personnel) =>
-    request(`/api/personnel/${personnelId}`, {
-      method: 'PUT',
-      body: JSON.stringify(personnel),
-    }),
-
-  deletePersonnel: (personnelId) =>
-    request(`/api/personnel/${personnelId}`, {
-      method: 'DELETE',
-    }),
-
-  syncPersonnelToMonth: (date) =>
-    request('/api/personnel/sync', {
-      method: 'POST',
-      body: JSON.stringify({ date }),
-    }),
-
-  // Menu & Margin
-  getMenu: () => request('/api/menu'),
-
-  createMenu: (menuItem) =>
-    request('/api/menu', {
-      method: 'POST',
-      body: JSON.stringify(menuItem),
-    }),
-
-  updateMenu: (menuId, menuItem) =>
-    request(`/api/menu/${menuId}`, {
-      method: 'PUT',
-      body: JSON.stringify(menuItem),
-    }),
-
-  deleteMenu: (menuId) =>
-    request(`/api/menu/${menuId}`, {
-      method: 'DELETE',
-    }),
-
-  // Action Tracker
-  getActions: () => request('/api/actions'),
-
-  createAction: (action) =>
-    request('/api/actions', {
-      method: 'POST',
-      body: JSON.stringify(action),
-    }),
-
-  updateAction: (actionId, payload) =>
-    request(`/api/actions/${actionId}`, {
-      method: 'PUT',
-      body: JSON.stringify(payload),
-    }),
-
-  deleteAction: (actionId) =>
-    request(`/api/actions/${actionId}`, {
-      method: 'DELETE',
-    }),
-
-  // Scenarios
-  createScenario: (scenario) =>
-    request('/api/scenario', {
-      method: 'POST',
-      body: JSON.stringify(scenario),
-    }),
-
-  runScenario: (scenarioType, params = {}) =>
-    request('/api/scenario', {
-      method: 'POST',
-      body: JSON.stringify({ scenario_type: scenarioType, params }),
     }),
 };
