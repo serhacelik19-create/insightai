@@ -15,211 +15,275 @@ const handleResponse = async (response) => {
       window.dispatchEvent(new Event('auth-error'));
     }
     const errorData = await response.json().catch(() => ({}));
-    throw new Error(errorData.detail || 'Bir hata oluştu');
+    const message =
+      (typeof errorData.detail === 'string' && errorData.detail) ||
+      (typeof errorData.message === 'string' && errorData.message) ||
+      `Request failed (${response.status})`;
+    throw new Error(message);
   }
   return response.json();
 };
 
+const request = (path, options = {}) => {
+  const { isMultipart = false, ...fetchOptions } = options;
+  return fetch(`${API_BASE}${path}`, {
+    ...fetchOptions,
+    headers: {
+      ...getHeaders(isMultipart),
+      ...(fetchOptions.headers || {}),
+    },
+    credentials: 'include',
+  }).then(handleResponse);
+};
+
 export const api = {
   // Auth
-  register: (email, password, businessName, businessType) =>
-    fetch(`${API_BASE}/api/auth/register`, {
+  register: (
+    email,
+    password,
+    businessName,
+    businessType,
+    currency = 'USD',
+    cashBalance = 0
+  ) =>
+    request('/api/auth/register', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify({ email, password, business_name: businessName, business_type: businessType })
-    }).then(handleResponse),
+      body: JSON.stringify({
+        email,
+        password,
+        business_name: businessName,
+        business_type: businessType,
+        currency,
+        cash_balance: Number(cashBalance) || 0,
+      }),
+    }),
 
   login: (email, password) =>
-    fetch(`${API_BASE}/api/auth/login`, {
+    request('/api/auth/login', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify({ email, password })
-    }).then(handleResponse),
+      body: JSON.stringify({ email, password }),
+    }),
 
   logout: () =>
-    fetch(`${API_BASE}/api/auth/logout`, {
+    request('/api/auth/logout', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+    }),
 
-  getMe: () =>
-    fetch(`${API_BASE}/api/auth/me`, {
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+  getMe: () => request('/api/auth/me'),
 
   // Profile
-  getProfile: () =>
-    fetch(`${API_BASE}/api/profile`, {
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+  getProfile: () => request('/api/profile'),
 
-  updateProfile: (businessName, businessType) =>
-    fetch(`${API_BASE}/api/profile`, {
-      method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify({ business_name: businessName, business_type: businessType })
-    }).then(handleResponse),
+  updateProfile: (payloadOrName, businessType, currency, cashBalance) => {
+    const payload =
+      typeof payloadOrName === 'object' && payloadOrName !== null
+        ? payloadOrName
+        : {
+            business_name: payloadOrName,
+            business_type: businessType,
+            ...(currency !== undefined ? { currency } : {}),
+            ...(cashBalance !== undefined
+              ? { cash_balance: Number(cashBalance) || 0 }
+              : {}),
+          };
+    return request('/api/profile', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    });
+  },
 
   updateCredentials: (email, password) =>
-    fetch(`${API_BASE}/api/profile/credentials`, {
+    request('/api/profile/credentials', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify({ email: email || null, password: password || null })
-    }).then(handleResponse),
+      body: JSON.stringify({
+        email: email || null,
+        password: password || null,
+      }),
+    }),
 
   // Financial & Product Data
-  getData: () =>
-    fetch(`${API_BASE}/api/data`, {
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+  getData: () => request('/api/data'),
 
-  uploadFile: (formData) =>
-    fetch(`${API_BASE}/api/upload`, {
+  previewUpload: (fileOrFormData) => {
+    const formData =
+      fileOrFormData instanceof FormData
+        ? fileOrFormData
+        : (() => {
+            const fd = new FormData();
+            fd.append('file', fileOrFormData);
+            return fd;
+          })();
+    return request('/api/upload/preview', {
       method: 'POST',
-      headers: getHeaders(true),
-      credentials: 'include',
-      body: formData
-    }).then(handleResponse),
+      isMultipart: true,
+      body: formData,
+    });
+  },
 
-  // Manual Data Entry (JSON API)
+  uploadFile: (fileOrFormData, options = {}) => {
+    let formData;
+    if (fileOrFormData instanceof FormData) {
+      formData = fileOrFormData;
+    } else {
+      formData = new FormData();
+      formData.append('file', fileOrFormData);
+    }
+    if (options.columnMapping) {
+      formData.set('column_mapping', JSON.stringify(options.columnMapping));
+    }
+    if (options.importMode) {
+      formData.set('import_mode', options.importMode);
+    }
+    return request('/api/upload', {
+      method: 'POST',
+      isMultipart: true,
+      body: formData,
+    });
+  },
+
   createFinancialRecord: (record) =>
-    fetch(`${API_BASE}/api/data/record`, {
+    request('/api/data/record', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify(record)
-    }).then(handleResponse),
+      body: JSON.stringify(record),
+    }),
+
+  updateFinancialRecord: (recordId, record) =>
+    request(`/api/data/record/${recordId}`, {
+      method: 'PUT',
+      body: JSON.stringify(record),
+    }),
 
   deleteFinancialRecord: (recordId) =>
-    fetch(`${API_BASE}/api/data/record/${recordId}`, {
+    request(`/api/data/record/${recordId}`, {
       method: 'DELETE',
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+    }),
 
   createProduct: (product) =>
-    fetch(`${API_BASE}/api/data/product`, {
+    request('/api/data/product', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify(product)
-    }).then(handleResponse),
+      body: JSON.stringify(product),
+    }),
+
+  updateProduct: (productId, product) =>
+    request(`/api/data/product/${productId}`, {
+      method: 'PUT',
+      body: JSON.stringify(product),
+    }),
 
   deleteProduct: (productId) =>
-    fetch(`${API_BASE}/api/data/product/${productId}`, {
+    request(`/api/data/product/${productId}`, {
       method: 'DELETE',
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+    }),
 
-  // Analysis & AI
-  analyze: (force = false) =>
-    fetch(`${API_BASE}/api/analyze?force=${force}`, {
+  loadDemoData: () =>
+    request('/api/demo', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+    }),
+
+  // Intelligence, Health, Benchmarks & AI
+  getAnalyticsSummary: () => request('/api/analytics/summary'),
+
+  getHealthScore: () => request('/api/health'),
+
+  getBenchmark: (businessType) => request(`/api/benchmark/${businessType}`),
+
+  analyze: (force = false) =>
+    request(`/api/analyze?force=${Boolean(force)}`, {
+      method: 'POST',
+    }),
 
   // Chat
-  getChatHistory: () =>
-    fetch(`${API_BASE}/api/chat/history`, {
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+  getChatHistory: () => request('/api/chat/history'),
 
   sendChatMessage: (message, systemPrompt = '') =>
-    fetch(`${API_BASE}/api/chat`, {
+    request('/api/chat', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify({ message, system_prompt: systemPrompt })
-    }).then(handleResponse),
+      body: JSON.stringify({ message, system_prompt: systemPrompt }),
+    }),
 
   clearChat: () =>
-    fetch(`${API_BASE}/api/chat/clear`, {
+    request('/api/chat/clear', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+    }),
 
-  // Personnel
-  getPersonnel: () =>
-    fetch(`${API_BASE}/api/personnel`, {
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+  // Personnel & Payroll
+  getPersonnel: () => request('/api/personnel'),
+
+  getPersonnelSummary: () => request('/api/personnel/summary'),
 
   createPersonnel: (personnel) =>
-    fetch(`${API_BASE}/api/personnel`, {
+    request('/api/personnel', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify(personnel)
-    }).then(handleResponse),
+      body: JSON.stringify(personnel),
+    }),
+
+  updatePersonnel: (personnelId, personnel) =>
+    request(`/api/personnel/${personnelId}`, {
+      method: 'PUT',
+      body: JSON.stringify(personnel),
+    }),
 
   deletePersonnel: (personnelId) =>
-    fetch(`${API_BASE}/api/personnel/${personnelId}`, {
+    request(`/api/personnel/${personnelId}`, {
       method: 'DELETE',
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+    }),
 
-  // Menu
-  getMenu: () =>
-    fetch(`${API_BASE}/api/menu`, {
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+  syncPersonnelToMonth: (date) =>
+    request('/api/personnel/sync', {
+      method: 'POST',
+      body: JSON.stringify({ date }),
+    }),
+
+  // Menu & Margin
+  getMenu: () => request('/api/menu'),
 
   createMenu: (menuItem) =>
-    fetch(`${API_BASE}/api/menu`, {
+    request('/api/menu', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify(menuItem)
-    }).then(handleResponse),
+      body: JSON.stringify(menuItem),
+    }),
+
+  updateMenu: (menuId, menuItem) =>
+    request(`/api/menu/${menuId}`, {
+      method: 'PUT',
+      body: JSON.stringify(menuItem),
+    }),
 
   deleteMenu: (menuId) =>
-    fetch(`${API_BASE}/api/menu/${menuId}`, {
+    request(`/api/menu/${menuId}`, {
       method: 'DELETE',
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
+    }),
+
+  // Action Tracker
+  getActions: () => request('/api/actions'),
+
+  createAction: (action) =>
+    request('/api/actions', {
+      method: 'POST',
+      body: JSON.stringify(action),
+    }),
+
+  updateAction: (actionId, payload) =>
+    request(`/api/actions/${actionId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteAction: (actionId) =>
+    request(`/api/actions/${actionId}`, {
+      method: 'DELETE',
+    }),
 
   // Scenarios
   createScenario: (scenario) =>
-    fetch(`${API_BASE}/api/scenario`, {
+    request('/api/scenario', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include',
-      body: JSON.stringify(scenario)
-    }).then(handleResponse),
+      body: JSON.stringify(scenario),
+    }),
 
-  // Benchmarks & Health
-  getHealthScore: () =>
-    fetch(`${API_BASE}/api/health`, {
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
-
-  getBenchmark: (businessType) =>
-    fetch(`${API_BASE}/api/benchmark/${businessType}`, {
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse),
-
-  loadDemoData: () =>
-    fetch(`${API_BASE}/api/demo`, {
+  runScenario: (scenarioType, params = {}) =>
+    request('/api/scenario', {
       method: 'POST',
-      headers: getHeaders(),
-      credentials: 'include'
-    }).then(handleResponse)
+      body: JSON.stringify({ scenario_type: scenarioType, params }),
+    }),
 };

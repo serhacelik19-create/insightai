@@ -1,98 +1,180 @@
-import React, { createContext, useState, useEffect, useContext } from 'react';
+import React, { createContext, useState, useEffect, useContext, useCallback } from 'react';
 import { api } from '../services/api';
 
 const AuthContext = createContext(null);
 
+const DEFAULT_USER = {
+  email: '',
+  businessName: 'My Business',
+  businessType: 'general',
+  currency: 'USD',
+  cashBalance: 0,
+};
+
+const readStoredUser = () => ({
+  email: localStorage.getItem('user_email') || '',
+  businessName: localStorage.getItem('business_name') || DEFAULT_USER.businessName,
+  businessType: localStorage.getItem('business_type') || DEFAULT_USER.businessType,
+  currency: localStorage.getItem('business_currency') || DEFAULT_USER.currency,
+  cashBalance: Number(localStorage.getItem('business_cash_balance') || 0),
+});
+
+const persistUser = (userObj) => {
+  if (userObj.email !== undefined) localStorage.setItem('user_email', userObj.email || '');
+  if (userObj.businessName !== undefined) localStorage.setItem('business_name', userObj.businessName || DEFAULT_USER.businessName);
+  if (userObj.businessType !== undefined) localStorage.setItem('business_type', userObj.businessType || DEFAULT_USER.businessType);
+  if (userObj.currency !== undefined) localStorage.setItem('business_currency', userObj.currency || DEFAULT_USER.currency);
+  if (userObj.cashBalance !== undefined) localStorage.setItem('business_cash_balance', String(Number(userObj.cashBalance) || 0));
+};
+
+const clearStoredUser = () => {
+  localStorage.removeItem('onboarding_complete');
+  localStorage.removeItem('user_email');
+  localStorage.removeItem('business_name');
+  localStorage.removeItem('business_type');
+  localStorage.removeItem('business_currency');
+  localStorage.removeItem('business_cash_balance');
+};
+
+const mapBackendUser = (raw = {}) => ({
+  email: raw.email || '',
+  businessName: raw.business_name || DEFAULT_USER.businessName,
+  businessType: raw.business_type || DEFAULT_USER.businessType,
+  currency: raw.currency || DEFAULT_USER.currency,
+  cashBalance: Number(raw.cash_balance ?? 0),
+});
+
 export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState('');
-  const [user, setUser] = useState({
-    email: '',
-    businessName: localStorage.getItem('business_name') || 'My Business',
-    businessType: localStorage.getItem('business_type') || 'general'
-  });
+  const [user, setUser] = useState(readStoredUser);
   const [loading, setLoading] = useState(true);
+
+  const logout = useCallback(() => {
+    api.logout().catch(() => {});
+    clearStoredUser();
+    setToken('');
+    setUser(DEFAULT_USER);
+  }, []);
 
   useEffect(() => {
     const handleAuthError = () => {
-      logout();
+      clearStoredUser();
+      setToken('');
+      setUser(DEFAULT_USER);
     };
     window.addEventListener('auth-error', handleAuthError);
     return () => window.removeEventListener('auth-error', handleAuthError);
   }, []);
 
-  // Verify user session on mount
   useEffect(() => {
+    let mounted = true;
     const verifySession = async () => {
       try {
         const data = await api.getMe();
+        if (!mounted) return;
+        const mapped = mapBackendUser(data);
+        persistUser(mapped);
         setToken('authenticated');
-        setUser({
-          email: data.email,
-          businessName: data.business_name,
-          businessType: data.business_type
-        });
-        localStorage.setItem('business_name', data.business_name);
-        localStorage.setItem('business_type', data.business_type);
-      } catch (err) {
+        setUser(mapped);
+      } catch {
+        if (!mounted) return;
         setToken('');
-        setUser({ email: '', businessName: 'My Business', businessType: 'general' });
+        setUser(DEFAULT_USER);
       } finally {
-        setLoading(false);
+        if (mounted) setLoading(false);
       }
     };
     verifySession();
+    return () => {
+      mounted = false;
+    };
   }, []);
 
-  const login = async (email, password) => {
+  const login = useCallback(async (email, password) => {
     setLoading(true);
     try {
       const data = await api.login(email, password);
-      localStorage.setItem('business_name', data.user.business_name);
-      localStorage.setItem('business_type', data.user.business_type);
+      const mapped = mapBackendUser(data.user || {});
+      persistUser(mapped);
       setToken('authenticated');
-      setUser({
-        email: data.user.email,
-        businessName: data.user.business_name,
-        businessType: data.user.business_type
+      setUser(mapped);
+      return data;
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  const register = useCallback(
+    async (email, password, businessName, businessType, currency = 'USD', cashBalance = 0) => {
+      setLoading(true);
+      try {
+        return await api.register(
+          email,
+          password,
+          businessName,
+          businessType,
+          currency,
+          cashBalance
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    []
+  );
+
+  const updateProfileState = useCallback(
+    (businessNameOrObj, businessType, email, currency, cashBalance) => {
+      setUser((prev) => {
+        const updates =
+          typeof businessNameOrObj === 'object' && businessNameOrObj !== null
+            ? {
+                ...(businessNameOrObj.businessName !== undefined
+                  ? { businessName: businessNameOrObj.businessName }
+                  : {}),
+                ...(businessNameOrObj.businessType !== undefined
+                  ? { businessType: businessNameOrObj.businessType }
+                  : {}),
+                ...(businessNameOrObj.email !== undefined
+                  ? { email: businessNameOrObj.email }
+                  : {}),
+                ...(businessNameOrObj.currency !== undefined
+                  ? { currency: businessNameOrObj.currency }
+                  : {}),
+                ...(businessNameOrObj.cashBalance !== undefined
+                  ? { cashBalance: Number(businessNameOrObj.cashBalance) || 0 }
+                  : {}),
+              }
+            : {
+                ...(businessNameOrObj !== undefined ? { businessName: businessNameOrObj } : {}),
+                ...(businessType !== undefined ? { businessType } : {}),
+                ...(email !== undefined ? { email } : {}),
+                ...(currency !== undefined ? { currency } : {}),
+                ...(cashBalance !== undefined
+                  ? { cashBalance: Number(cashBalance) || 0 }
+                  : {}),
+              };
+        const next = { ...prev, ...updates };
+        persistUser(next);
+        return next;
       });
-      return data;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const register = async (email, password, businessName, businessType) => {
-    setLoading(true);
-    try {
-      const data = await api.register(email, password, businessName, businessType);
-      return data;
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const logout = () => {
-    api.logout().catch(() => {});
-    localStorage.removeItem('onboarding_complete');
-    localStorage.removeItem('business_name');
-    localStorage.removeItem('business_type');
-    setToken('');
-    setUser({ email: '', businessName: 'My Business', businessType: 'general' });
-  };
-
-  const updateProfileState = (businessName, businessType, email) => {
-    localStorage.setItem('business_name', businessName);
-    localStorage.setItem('business_type', businessType);
-    setUser(prev => ({
-      ...prev,
-      businessName,
-      businessType,
-      ...(email ? { email } : {})
-    }));
-  };
+    },
+    []
+  );
 
   return (
-    <AuthContext.Provider value={{ token, user, loading, login, register, logout, updateProfileState }}>
+    <AuthContext.Provider
+      value={{
+        token,
+        isAuthenticated: Boolean(token),
+        user,
+        loading,
+        login,
+        register,
+        logout,
+        updateProfileState,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
