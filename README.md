@@ -1,4 +1,4 @@
-# InsightAI — AI Financial Co-Pilot for SMEs
+# InsightAI — SME Financial Co-Pilot
 
 <p align="center">
   <img src="https://img.shields.io/badge/FastAPI-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
@@ -10,100 +10,136 @@
   <img src="https://img.shields.io/badge/OpenRouter-8A2BE2?style=for-the-badge&logo=google-gemini&logoColor=white" alt="OpenRouter" />
 </p>
 
-A web application for small and medium-sized businesses to import financial records, simulate operational scenarios, track key metrics, and get context-aware optimization strategies from an AI co-pilot.
+A focused, honest financial co-pilot for small and medium-sized businesses (SMEs) to track monthly revenue, expenses, cash balance, and product margins, import spreadsheets with real column mapping, and test pricing or cost decisions with a 3-lever what-if simulator.
 
-Built with **FastAPI** (Python) and **React** (Vite), following strict separation of concerns across all layers.
+Built with **FastAPI** (Python), **PostgreSQL**, and **React** (Vite) in a clean **Paper & Ink** editorial workspace supporting **English (default)** and **Turkish (`EN | TR`)**, **Light & Dark themes**, and **USD / TRY / EUR** currencies.
+
+---
+
+## Core Principles
+
+- **Zero Fabricated Numbers:** Missing expense breakdowns remain `0` and are reported honestly as uncategorized remainder — never split by synthetic percentages. Missing product unit costs stay uncosted (`Cost not set`) instead of guessing margins.
+- **Canonical Chronological Periods:** All periods normalize to `YYYY-MM` (supporting English and Turkish month names) and sort chronologically everywhere.
+- **Works Offline / Without LLM Keys:** Runway, monthly break-even, 3-month projections, key takeaways, scenario calculations, and chat include deterministic fallbacks when no OpenRouter or Gemini API key is configured.
 
 ---
 
 ## Features
 
-- **Financial Analytics:** Multi-period line and bar charts tracking revenue, expenses, and profit trends.
-- **AI Co-Pilot:** Conversational interface where the AI accesses your financial data, personnel costs, and menu items to suggest actionable strategies.
-- **Action Board:** Save AI-suggested strategies to a Kanban board (To-Do → In Progress → Completed) with financial impact tracking.
-- **Statement Importer:** Upload Excel/CSV files with a column-mapping interface to align custom file formats to database fields.
-- **Menu Engineering:** Track portion cost vs. sale price to identify low-margin items (restaurant-focused).
-- **Personnel Tracker:** Monitor base salaries, overtime hours, and overtime rates.
-- **Scenario Simulator:** Model business decisions (price changes, marketing budget increases, salary adjustments) and preview predicted financial impact.
+- **Overview (`/app/overview`):**
+  - 3 core KPIs: **Latest Period Revenue** (with period-over-period change), **Net Profit** (with margin %), and **Cash Balance**.
+  - **Cash Flow & 3-Month Projection** chart with an optional dashed 3-month forecast toggle.
+  - **Expense Structure** breakdown showing only declared categories and uncategorized remainder.
+  - **Key Takeaways** (runway, break-even coverage, cost spikes, product margin alerts) and **Products & Costs** table, plus 1-click **Export CSV**.
+- **Ledger & Import (`/app/ledger`):**
+  - **2-Step Spreadsheet Import (CSV / Excel):** Upload preview, sample rows, interactive column mapping, and `merge` (upsert by `YYYY-MM` / product name) or `replace` mode.
+  - **Manual Ledger Editor:** Add, inline-edit, delete, and export monthly financial records and products.
+- **What-If Simulator (`/app/simulator`):**
+  - 3 everyday SME levers: **Price Change** (with configurable demand elasticity & optional product target), **Expense Adjustment** (percentage cut/increase or fixed monthly amount), and **Sales Volume Change**.
+  - Clear **Before vs. After** impact table (`Revenue`, `Expenses`, `Net Profit`, `Margin`) with localized commentary.
+- **AI Financial Advisor Drawer:** Context-aware chat backed by your actual ledger and product data, answering in English or Turkish to match your active language.
+- **Settings (`/app/settings`):** Business name, industry type, reporting currency (`USD`, `TRY`, `EUR`), cash balance, language (`EN` / `TR`), and login credentials.
 
 ---
 
 ## Security
 
 | Measure | Implementation |
-|---------|---------------|
-| Session hijacking prevention | JWT tokens stored in `HttpOnly`, `SameSite=Lax`, `Secure` cookies — inaccessible to JavaScript |
-| Data isolation | All queries are parameterized and filtered by authenticated user — no cross-tenant data access |
-| Brute-force protection | IP-based rate limiting on authentication endpoints |
-| SQL injection defense | Parameterized PostgreSQL queries via SQLAlchemy Engine — no string concatenation |
+|---------|----------------|
+| Session protection | JWT tokens stored in `HttpOnly`, `SameSite=Lax` cookies (`credentials: 'include'`) |
+| Tenant isolation | All SQL queries and CRUD checks are scoped by `user_id` |
+| Brute-force defense | Sliding-window IP rate limiting on `POST /api/auth/login` |
+| SQL injection defense | Parameterized SQLAlchemy queries — no string concatenation |
 
 ---
 
 ## Architecture
 
-```
+```text
 ├── backend/
-│   ├── config.py             # Centralized Pydantic settings
-│   ├── database.py           # Schema & PostgreSQL connection factory
-│   ├── security.py           # JWT, hashing, auth dependencies
+│   ├── config.py             # Environment settings (DB, JWT cookies, CORS, AI keys)
+│   ├── database.py           # PostgreSQL connection wrapper, schema & safe migrations
+│   ├── security.py           # Password hashing (bcrypt) & HttpOnly JWT cookie auth
+│   ├── utils/dates.py        # Canonical YYYY-MM date normalization & chronological sorting
 │   ├── schemas/              # Pydantic request/response models
-│   ├── repositories/         # Database query layer (isolated SQL)
-│   ├── services/             # Business logic & AI API connectors
-│   └── routers/              # HTTP route controllers
+│   ├── repositories/         # Parameterized PostgreSQL queries (user, financials, analytics, chat, scenarios)
+│   ├── services/             # Analytics intelligence, 3-lever scenarios, AI connectors & fallbacks
+│   └── routers/              # FastAPI HTTP routers (auth, profiles, financials, analytics, scenarios)
 │
-└── frontend/
-    └── src/
-        ├── context/          # Auth & theme state
-        ├── services/         # API clients with session cookies
-        └── components/       # UI widgets & page layouts
+├── frontend/
+│   └── src/
+│       ├── i18n/             # EN (default) & TR translation dictionary
+│       ├── context/          # Auth, Theme (Light/Dark), and Language (EN/TR) providers
+│       ├── services/         # Cookie-authenticated API client (api.js)
+│       ├── utils/            # Currency, percent, and localized YYYY-MM formatters
+│       ├── components/       # SidebarLayout, AuthModal, ChatBot, ExpenseBreakdown, ProductMatrix, ManualDataEntry, ScenarioAnalysis
+│       └── pages/            # LandingPage, Dashboard (Overview), UploadCenter (Ledger & Import), ScenariosPage, ProfileSettings
+│
+├── tests/
+│   └── test_api.py           # FastAPI integration suite
+└── docs/compass/             # Living codebase map & architectural decision log
 ```
 
 ---
 
 ## Setup
 
-### Backend
+### Prerequisites
+- **Python 3.11+**
+- **Node.js 20+**
+- **PostgreSQL** running locally (e.g., `insightai_db`)
+
+### 1. Backend
 ```bash
-cd backend
-python3 -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
+python3 -m venv backend/venv
+source backend/venv/bin/activate
+pip install -r backend/requirements.txt
 ```
 
 Create `backend/.env`:
 ```env
 JWT_SECRET=generate_your_random_secret_key
 DATABASE_URL=postgresql://localhost/insightai_db
+CORS_ORIGINS=http://localhost:5173,http://localhost:5174
+# Optional AI providers (deterministic fallbacks work if omitted):
 OPENROUTER_API_KEY=your_openrouter_api_key
 OPENROUTER_MODEL=google/gemma-4-26b-a4b-it
+# GEMINI_API_KEY=your_gemini_api_key
 ```
 
+Run the API server from the project root:
 ```bash
-PYTHONPATH=. python main.py
+PYTHONPATH=. backend/venv/bin/uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
 ```
 
-### Seed Demo Data
+### 2. Seed Demo Data
 ```bash
-PYTHONPATH=. python backend/seed_db.py
+PYTHONPATH=. backend/venv/bin/python backend/seed_db.py
 ```
-- **Demo login:** `demo@insightai.com` / `demo123`
+- **Demo login:** `demo@insightai.com` / `demo123` (or click **Load Demo Data** inside the app)
 
-### Frontend
+### 3. Frontend
 ```bash
 cd frontend
 npm install
 npm run dev
 ```
-Open [http://localhost:5173](http://localhost:5173)
+Open the local URL printed by Vite (default `http://localhost:5173`).
 
 ---
 
-## Tests
+## Tests & Quality Checks
 
-Run integration tests covering JWT cookie handling, rate limiting, and multi-tenant data isolation:
-
+Run the backend integration test suite:
 ```bash
-PYTHONPATH=. backend/venv/bin/python -m unittest tests/test_api.py
+PYTHONPATH=. backend/venv/bin/python -m pytest -v tests/test_api.py
+```
+
+Run frontend lint and production build checks:
+```bash
+cd frontend
+npm run lint
+npm run build
 ```
 
 ---
